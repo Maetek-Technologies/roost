@@ -50,20 +50,27 @@ export default function App() {
     refresh();
   }, []);
 
+  useEffect(() => {
+    if (index >= due.length && index !== 0) setIndex(0);
+  }, [due, index]);
+
+  const current: Item | undefined = due[index] ?? due[0];
+
   const review = async (verdict: Verdict) => {
-    const item = due[index];
+    const item = current;
     if (!item) return;
     try {
       await invoke("review_item", { id: item.id, outcome: verdict });
       setStatus(`#${item.id} marked ${VERDICT_LABEL[verdict]}`);
-      setIndex((i) => (i + 1 >= due.length ? 0 : i + 1));
+      // Every verdict moves the item out of the due list, so the next card
+      // slides into the current index — don't advance, just keep it in range.
       await refresh();
     } catch (e) {
       setError(String(e));
     }
   };
 
-  const item = due[index];
+  const item = current;
   const activeCount = vault.filter((i) => i.status === "active").length;
   const archivedCount = vault.length - activeCount;
   const upcoming = vault
@@ -117,7 +124,7 @@ export default function App() {
             <article className="card">
               <div className="card-top">
                 <span className="counter">
-                  card {index + 1} of {due.length}
+                  card {due.indexOf(item) + 1} of {due.length}
                 </span>
                 <span className="muted small">
                   seen {item.repetitions}× · interval{" "}

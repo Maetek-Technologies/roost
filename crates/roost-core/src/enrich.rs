@@ -13,10 +13,22 @@ pub struct Enricher {
     embed_model: String,
 }
 
+impl Default for Enricher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Enricher {
     pub fn new() -> Self {
         Self {
-            client: reqwest::Client::new(),
+            // Fail fast if Ollama isn't listening, but give a local 8B model
+            // room to generate.
+            client: reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(3))
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .unwrap_or_default(),
             base_url: std::env::var("OLLAMA_HOST")
                 .unwrap_or_else(|_| "http://localhost:11434".to_string()),
             chat_model: std::env::var("ROOST_CHAT_MODEL")
@@ -71,7 +83,7 @@ impl Enricher {
         }
         let req = Req {
             model: &model,
-            input: &truncate(text, 8000),
+            input: truncate(text, 8000),
         };
         let res: Res = self
             .client
