@@ -326,7 +326,9 @@ function ResolvedNote({
   models: ModelReport | null | undefined;
   kind: string;
 }) {
-  if (!models || used === wanted) return null;
+  // Ollama treats "name" and "name:latest" as the same model.
+  const full = (m: string) => (m.includes(":") ? m : `${m}:latest`);
+  if (!models || (used && full(used) === full(wanted))) return null;
   if (!used) return <p className="small override">No installed model can do {kind}.</p>;
   return (
     <p className="small override">
