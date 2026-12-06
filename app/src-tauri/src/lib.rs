@@ -163,6 +163,7 @@ pub fn run() {
             commands::save_outline_key,
             commands::forget_outline_key,
             commands::sync_outline,
+            commands::export_vault,
             commands::find_duplicates,
             commands::dismiss_duplicate,
             commands::update_item,

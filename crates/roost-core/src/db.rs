@@ -217,6 +217,11 @@ impl Db {
         )
     }
 
+    /// Every item with full content, oldest first (for export).
+    pub fn export_items(&self) -> Result<Vec<Item>> {
+        self.query_items(&format!("SELECT {ITEM_COLUMNS} FROM items ORDER BY id ASC"), [])
+    }
+
     /// Active items that have never been enriched (full content).
     pub fn unenriched_items(&self) -> Result<Vec<Item>> {
         self.query_items(

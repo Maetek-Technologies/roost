@@ -2,6 +2,7 @@ pub mod capture;
 pub mod db;
 pub mod dedupe;
 pub mod enrich;
+pub mod export;
 pub mod ingest;
 pub mod outline;
 pub mod scheduler;

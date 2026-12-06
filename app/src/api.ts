@@ -198,6 +198,11 @@ export const syncOutline = () => invoke<OutlineSyncReport>("sync_outline");
 export const onOutlineSynced = (f: () => void): Promise<UnlistenFn> =>
   listen("outline-synced", () => f());
 
+// ---- export
+
+/** Writes to ~/Downloads (a .json file or a folder of .md files), shows it in Finder, returns the path. */
+export const exportVault = (format: "json" | "markdown") => invoke<string>("export_vault", { format });
+
 // ---- events
 
 /** pending: items still queued for enrichment after this one. */

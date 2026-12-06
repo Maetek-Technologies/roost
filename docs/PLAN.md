@@ -76,5 +76,7 @@
 - [x] Native TLS roots (trusts the home-lab CA from the macOS keychain)
 
 ### Phase 6 — Polish
-- [ ] App icons
-- [ ] Export (Markdown/JSON)
+- [x] App icon (birdhouse; tray keeps its template icon)
+- [x] Export: Markdown (file per item, front matter) / JSON — Settings → Export, `roost export`
+- [x] Release build installed to /Applications on the real vault
+- [x] Vault multi-select: bulk enrich / restore / archive, serialized enrichment queue

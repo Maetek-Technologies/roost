@@ -369,3 +369,30 @@ pub fn forget_outline_key() -> CmdResult<()> {
 pub async fn sync_outline(app: AppHandle) -> CmdResult<SyncReport> {
     outline_sync::run(&app).await.map_err(|e| format!("{e:#}"))
 }
+
+// ---- export
+
+/// Export everything to ~/Downloads (a .json file or a folder of .md files)
+/// and show it in Finder. Returns the path.
+#[tauri::command]
+pub fn export_vault(app: AppHandle, state: State<AppState>, format: String) -> CmdResult<String> {
+    use tauri_plugin_opener::OpenerExt;
+    let downloads = app.path().download_dir().map_err(|e| e.to_string())?;
+    let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M%S");
+    let path = match format.as_str() {
+        "json" => {
+            let path = downloads.join(format!("roost-export-{stamp}.json"));
+            let json = state.with_db(roost_core::export::to_json)?;
+            std::fs::write(&path, json).map_err(|e| e.to_string())?;
+            path
+        }
+        "markdown" => {
+            let path = downloads.join(format!("roost-export-{stamp}"));
+            state.with_db(|db| roost_core::export::to_markdown(db, &path))?;
+            path
+        }
+        other => return Err(format!("unknown export format: {other}")),
+    };
+    let _ = app.opener().reveal_item_in_dir(&path);
+    Ok(path.display().to_string())
+}

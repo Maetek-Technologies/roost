@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use roost_core::enrich::{Enricher, Enrichment};
 use roost_core::dedupe::{self, MatchKind};
 use roost_core::ingest::{self, AddOptions, Added, Input, OnDuplicate};
-use roost_core::outline;
+use roost_core::{export, outline};
 use roost_core::scheduler::{self, Outcome};
 use roost_core::settings::{self, Settings};
 use roost_core::{Db, Item};
@@ -104,6 +104,14 @@ enum Cmd {
         #[command(subcommand)]
         action: OutlineCmd,
     },
+    /// Export the vault: JSON (to stdout or --out) or Markdown files (--out DIR)
+    Export {
+        #[arg(value_enum)]
+        format: ExportFormat,
+        /// File (json) or empty/new directory (markdown)
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
     /// Show or change settings shared with the app
     Settings {
         #[command(subcommand)]
@@ -142,6 +150,12 @@ enum DupesCmd {
 /// Exit code for `add` when the capture duplicates an existing item and
 /// nothing was saved (neither --force nor --bump).
 const EXIT_DUPLICATE: i32 = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ExportFormat {
+    Json,
+    Markdown,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum StatusFilter {
@@ -256,6 +270,24 @@ async fn run(cmd: Cmd, out: Out) -> Result<()> {
             action: None,
         } => dupes(&db, out, threshold).await,
         Cmd::Outline { action } => outline(&db, out, action).await,
+        Cmd::Export { format, out: path } => match (format, path) {
+            (ExportFormat::Json, None) => {
+                println!("{}", export::to_json(&db)?);
+                Ok(())
+            }
+            (ExportFormat::Json, Some(p)) => {
+                std::fs::write(&p, export::to_json(&db)?)
+                    .with_context(|| format!("writing {}", p.display()))?;
+                out.emit(&json!({ "path": p }), || println!("exported to {}", p.display()))
+            }
+            (ExportFormat::Markdown, None) => bail!("markdown export needs --out DIR"),
+            (ExportFormat::Markdown, Some(dir)) => {
+                let n = export::to_markdown(&db, &dir)?;
+                out.emit(&json!({ "path": dir, "count": n }), || {
+                    println!("exported {n} item(s) to {}", dir.display())
+                })
+            }
+        },
         Cmd::Settings { action: None } => show_settings(&db, out).await,
         Cmd::Settings {
             action: Some(SettingsCmd::Set { key, value }),

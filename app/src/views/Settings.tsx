@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   copyText,
   type ExtensionInfo,
+  exportVault,
   extensionInfo,
   forgetOutlineKey,
   getSettings,
@@ -256,6 +257,8 @@ export default function Settings({ onError }: SettingsProps) {
       </section>
 
       <ExtensionSection onError={onError} />
+
+      <ExportSection onError={onError} />
 
       <div className="settings-actions">
         <button className="primary" disabled={!dirty || saving} onClick={save}>
@@ -594,5 +597,35 @@ function OutlineKey({ url, savedUrl, onError }: { url: string; savedUrl: string;
         )}
       </Field>
     </>
+  );
+}
+
+function ExportSection({ onError }: { onError: (e: string) => void }) {
+  const [done, setDone] = useState<string | null>(null);
+  const run = async (format: "json" | "markdown") => {
+    try {
+      setDone(`Exported to ${await exportVault(format)}`);
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+  return (
+    <section>
+      <h3>Export</h3>
+      <Field
+        label="Export everything"
+        hint="Every item, archived ones included, saved to your Downloads folder. Markdown makes one file per item with its summary, tags and source; JSON has everything in one file."
+      >
+        <div className="row">
+          <button className="link" onClick={() => run("markdown")}>
+            Export Markdown
+          </button>
+          <button className="link" onClick={() => run("json")}>
+            Export JSON
+          </button>
+        </div>
+        {done && <p className="muted small">{done}</p>}
+      </Field>
+    </section>
   );
 }

@@ -29,6 +29,10 @@ cd app && npm install && npm run tauri dev
 cd app && npm run tauri build -- --debug --bundles app
 open ../target/debug/bundle/macos/roost.app
 
+# Install: release build into /Applications (uses ~/.roost/roost.db)
+cd app && npm run tauri build -- --bundles app
+ditto ../target/release/bundle/macos/roost.app /Applications/roost.app
+
 # CLI — for scripts and AI agents feeding the vault
 cargo run -p roost-cli -- add https://example.com/some-doc
 echo "a note" | cargo run -p roost-cli -- add --stdin --title "Note"
@@ -38,6 +42,7 @@ cargo run -p roost-cli -- pop          # interactive review
 cargo run -p roost-cli -- edit 3 --title "Better title" --tags "rust,sqlite"
 cargo run -p roost-cli -- drop 3       # archive; `restore 3` undoes it
 cargo run -p roost-cli -- delete 3 --yes
+cargo run -p roost-cli -- export markdown --out ~/roost-notes   # or: export json > vault.json
 ```
 
 In the app, press **⌃⌥R** anywhere to save the clipboard (change it in
@@ -121,7 +126,7 @@ See [docs/PLAN.md](docs/PLAN.md) for the build plan.
 - [x] In-app add, vault browser, settings screen
 - [x] Outline import (reference items, hourly sync)
 - [x] Dedupe at capture time (same URL or embedding similarity)
-- [ ] Proper app icons (`npm run tauri icon <png>`)
+- [x] App icon, Markdown/JSON export
 
 ## Verbs
 
