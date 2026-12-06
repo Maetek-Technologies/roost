@@ -139,4 +139,4 @@ Review verdicts map to SM-2 quality scores:
 
 ## License
 
-Apache-2.0, see [LICENSE](LICENSE).
+Copyright © 2026 Maetek Technologies. Licensed under Apache-2.0, see [LICENSE](LICENSE).

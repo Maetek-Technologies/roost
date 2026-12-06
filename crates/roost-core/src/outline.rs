@@ -14,7 +14,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-const KEYCHAIN_SERVICE: &str = "dev.tony.roost";
+const KEYCHAIN_SERVICE: &str = "com.maetek.roost";
+/// Where keys were kept before the app identifier changed; moved on first read.
+const LEGACY_KEYCHAIN_SERVICE: &str = "dev.tony.roost";
 const KEYCHAIN_ACCOUNT: &str = "outline-api-key";
 const CURSOR_KEY: &str = "outline_cursor";
 const LAST_SYNC_KEY: &str = "outline_last_sync";
@@ -30,8 +32,23 @@ fn keychain() -> Result<keyring::Entry> {
 pub fn api_key() -> Result<Option<String>> {
     match keychain()?.get_password() {
         Ok(k) if !k.trim().is_empty() => Ok(Some(k)),
-        Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
+        Ok(_) | Err(keyring::Error::NoEntry) => migrate_legacy_key(),
         Err(e) => Err(anyhow!("reading the Outline API key from the Keychain: {e}")),
+    }
+}
+
+/// Move a key saved under the old service name to the current one.
+fn migrate_legacy_key() -> Result<Option<String>> {
+    let legacy = keyring::Entry::new(LEGACY_KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+        .context("opening the Keychain")?;
+    match legacy.get_password() {
+        Ok(k) if !k.trim().is_empty() => {
+            set_api_key(&k)?;
+            let _ = legacy.delete_credential();
+            Ok(Some(k))
+        }
+        // Missing, empty or unreadable: there's simply no key yet.
+        _ => Ok(None),
     }
 }
 
