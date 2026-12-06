@@ -1,11 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useState } from "react";
 
 type Item = {
   id: number;
   title: string;
   url: string | null;
+  /** A preview (first 500 chars) in list results. */
+  content: string | null;
   summary: string | null;
+  enriched_at: string | null;
   tags: string[];
   status: string;
   due_at: string;
@@ -48,6 +53,14 @@ export default function App() {
 
   useEffect(() => {
     refresh();
+    // Items fall due (and the CLI adds things) while the window sits idle;
+    // reload whenever it comes back into focus.
+    const unlisten = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (focused) refresh();
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
   }, []);
 
   useEffect(() => {
@@ -136,19 +149,15 @@ export default function App() {
                 <a
                   className="url"
                   href={item.url}
-                  target="_blank"
-                  rel="noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    openUrl(item.url!).catch((err) => setError(String(err)));
+                  }}
                 >
                   {item.url}
                 </a>
               )}
-              {item.summary ? (
-                <p className="summary">{item.summary}</p>
-              ) : (
-                <p className="summary muted">
-                  (no summary — Ollama wasn’t reachable when this was saved)
-                </p>
-              )}
+              <CardBody item={item} />
               {item.tags.length > 0 && (
                 <p className="tags">{item.tags.map((t) => `#${t}`).join(" ")}</p>
               )}
@@ -183,7 +192,7 @@ export default function App() {
               <li key={i.id} title={i.url ?? undefined}>
                 <span className="upnext-title">{i.title}</span>
                 <span className="muted small">
-                  {i.due_at.slice(0, 10)}
+                  {localDate(i.due_at)}
                   {i.interval_days > 0 && ` · every ${i.interval_days.toFixed(0)}d`}
                 </span>
               </li>
@@ -193,4 +202,25 @@ export default function App() {
       </div>
     </main>
   );
+}
+/** Summary if there is one; short snippets show their own text; otherwise say why. */
+function CardBody({ item }: { item: Item }) {
+  if (item.summary) return <p className="summary">{item.summary}</p>;
+  if (item.enriched_at && item.content)
+    return <p className="summary snippet">{item.content}</p>;
+  return (
+    <>
+      {item.content && <p className="summary snippet">{item.content}</p>}
+      <p className="muted small">
+        Not enriched yet — Ollama wasn’t reachable. Run <code>roost enrich</code> to
+        retry.
+      </p>
+    </>
+  );
+}
+
+/** Stored timestamps are UTC; show the local calendar date. */
+function localDate(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso.slice(0, 10) : d.toLocaleDateString();
 }

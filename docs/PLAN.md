@@ -1,0 +1,70 @@
+# roost build plan
+
+## Decisions (2026-12-05)
+
+- **Personal tool, macOS only** for now. No signing/notarization, no Windows/Linux.
+- **App is primary and must do everything.** The CLI supplements it — mainly so
+  AI agents and scripts can feed the vault. CLI commands get `--json` output and
+  non-interactive forms.
+- **Settings screen in the app.** Settings live in the vault (`settings` table) so
+  CLI and app share one config; env vars override. Vault path stays env/default.
+  Secrets (Outline token) go in the macOS Keychain.
+- **Extension ↔ app transport:** localhost HTTP on `127.0.0.1`, with a pairing token.
+- **Capture:** global hotkey saves the clipboard. No clipboard watching.
+- **Outline:** self-hosted at a self-hosted instance, import everything.
+  Needs native (system) TLS roots for the likely local CA.
+
+## Architecture
+
+- `roost-core::ingest` is the one capture pipeline: capture → dedupe check →
+  insert → enrich. CLI, app, hotkey, extension, and Outline sync all call it.
+- The tray app is the long-running owner of capture (hotkey + localhost endpoint).
+- SQLite in WAL mode with `busy_timeout`, since CLI and app both write.
+- Schema versioned with `PRAGMA user_version`.
+
+## Phases
+
+### Phase 0 — Foundations
+- [x] Schema versioning + WAL + busy_timeout
+- [x] `settings` table; `Settings` loaded from vault with env overrides
+- [x] `ingest` pipeline in core; CLI uses it
+- [x] Unify Cargo workspace (app/src-tauri joins root workspace)
+- [x] App: refresh on window focus; links open in browser (opener plugin)
+- [x] Skip summarizing short snippets
+- [x] Lighter list payload to frontend (no full `content`)
+- [x] CLI: `drop` errors on missing id; `pop` re-prompts; no broken-pipe panic
+- [x] CLI: `--json` output; `add --stdin`, `review <id> <verdict>`, `show <id>`
+
+### Phase 1 — Menu-bar app
+- [ ] Tray icon with due count; click toggles review window
+- [ ] No Dock icon (accessory activation policy); close hides
+- [ ] Launch at login (autostart)
+- [ ] Daily due notification
+
+### Phase 2 — App does everything
+- [ ] Add (paste URL/text) in app; enrichment in background, card updates live
+- [ ] Vault browser: search, filter by tag/status, edit title/tags, archive/restore, delete
+- [ ] Re-enrich from the app
+- [ ] Settings screen: Ollama host + models (picked from installed), hotkey,
+      launch at login, notification time, dedupe threshold, Outline URL/token,
+      extension pairing token
+- [ ] Global hotkey → save clipboard
+
+### Phase 3 — Dedupe
+- [ ] Normalized-URL exact dedupe
+- [ ] Embedding similarity at ingest ("already have #12 — bump it?")
+- [ ] Backfill embeddings (app action + `roost dedupe`)
+- [ ] Requires `ollama pull nomic-embed-text`
+
+### Phase 4 — Browser extension
+- [ ] MV3 (Chrome/Edge): toolbar button + context menu; sends URL/title/selection
+- [ ] POST to tray app on 127.0.0.1 with pairing token; error badge if app is down
+
+### Phase 5 — Outline import
+- [ ] Pull all documents from self-hosted Outline; store doc id; re-sync updates
+- [ ] App button + `roost outline pull`
+- [ ] Native TLS roots
+
+### Phase 6 — Polish
+- [ ] App icons
+- [ ] Export (Markdown/JSON)

@@ -162,6 +162,13 @@ h1 {
   line-height: 1.55;
 }
 
+/* Raw saved text (short snippets, or no summary yet): keep line breaks. */
+.summary.snippet {
+  white-space: pre-wrap;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 13px;
+}
+
 .tags {
   margin: 0;
   color: var(--amber);

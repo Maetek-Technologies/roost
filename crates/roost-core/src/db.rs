@@ -1,8 +1,8 @@
 use anyhow::{Context, Result};
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// One captured thing living in the vault.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -11,18 +11,26 @@ pub struct Item {
     pub kind: String,
     pub title: String,
     pub url: Option<String>,
+    /// Full text from [`Db::get`]; list queries truncate this to a preview
+    /// (see [`PREVIEW_CHARS`]) to keep payloads small.
     pub content: Option<String>,
     pub summary: Option<String>,
     pub tags: Vec<String>,
     pub status: String,
     pub created_at: String,
     pub due_at: String,
+    /// When AI enrichment last succeeded. `None` = never enriched.
+    pub enriched_at: Option<String>,
     pub interval_days: f64,
     pub ease: f64,
     pub repetitions: i64,
 }
 
+/// List queries return at most this many characters of `content`.
+pub const PREVIEW_CHARS: usize = 500;
+
 /// What you hand to [`Db::insert`].
+#[derive(Debug, Clone)]
 pub struct NewItem {
     pub kind: String,
     pub title: String,
@@ -32,6 +40,47 @@ pub struct NewItem {
 
 pub struct Db {
     conn: Connection,
+}
+
+/// Each entry upgrades the schema by one version. Never edit a shipped entry;
+/// append a new one. `PRAGMA user_version` records how many have run.
+const MIGRATIONS: &[&str] = &[
+    // v1: the original schema (IF NOT EXISTS so pre-versioning vaults adopt it).
+    "CREATE TABLE IF NOT EXISTS items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        url TEXT,
+        content TEXT,
+        summary TEXT,
+        tags TEXT NOT NULL DEFAULT '[]',
+        embedding TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        due_at TEXT NOT NULL,
+        interval_days REAL NOT NULL DEFAULT 0.0,
+        ease REAL NOT NULL DEFAULT 2.5,
+        repetitions INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_items_due
+        ON items(due_at) WHERE status = 'active';",
+    // v2: shared settings + enrichment timestamp.
+    "CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+    ALTER TABLE items ADD COLUMN enriched_at TEXT;
+    UPDATE items SET enriched_at = created_at WHERE summary IS NOT NULL;",
+];
+
+const ITEM_COLUMNS: &str = "id, kind, title, url, content, summary, tags, status,
+    created_at, due_at, enriched_at, interval_days, ease, repetitions";
+
+fn list_columns() -> String {
+    ITEM_COLUMNS.replace(
+        "content,",
+        &format!("substr(content, 1, {PREVIEW_CHARS}) AS content,"),
+    )
 }
 
 impl Db {
@@ -44,44 +93,59 @@ impl Db {
         PathBuf::from(home).join(".roost").join("roost.db")
     }
 
-    pub fn open(path: &PathBuf) -> Result<Self> {
+    pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating vault dir {}", parent.display()))?;
         }
         let conn =
             Connection::open(path).with_context(|| format!("opening vault {}", path.display()))?;
-        let db = Self { conn };
-        db.migrate()?;
-        Ok(db)
+        Self::init(conn)
     }
 
     pub fn open_default() -> Result<Self> {
         Self::open(&Self::default_path())
     }
 
-    fn migrate(&self) -> Result<()> {
-        self.conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS items (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                kind TEXT NOT NULL,
-                title TEXT NOT NULL,
-                url TEXT,
-                content TEXT,
-                summary TEXT,
-                tags TEXT NOT NULL DEFAULT '[]',
-                embedding TEXT,
-                status TEXT NOT NULL DEFAULT 'active',
-                created_at TEXT NOT NULL,
-                due_at TEXT NOT NULL,
-                interval_days REAL NOT NULL DEFAULT 0.0,
-                ease REAL NOT NULL DEFAULT 2.5,
-                repetitions INTEGER NOT NULL DEFAULT 0
+    /// A throwaway in-memory vault, for tests.
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        // The CLI and the app both write: WAL lets readers and a writer
+        // coexist, and busy_timeout waits out the other writer's lock.
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let mut db = Self { conn };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn migrate(&mut self) -> Result<()> {
+        let version: usize = self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version > MIGRATIONS.len() {
+            anyhow::bail!(
+                "vault schema v{version} is newer than this roost (v{}) — upgrade roost",
+                MIGRATIONS.len()
             );
-            CREATE INDEX IF NOT EXISTS idx_items_due
-                ON items(due_at) WHERE status = 'active';",
-        )?;
+        }
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version) {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(sql)
+                .with_context(|| format!("migrating vault to v{}", i + 1))?;
+            tx.pragma_update(None, "user_version", i + 1)?;
+            tx.commit()?;
+        }
         Ok(())
+    }
+
+    pub fn schema_version(&self) -> Result<usize> {
+        Ok(self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?)
     }
 
     pub fn insert(&self, item: &NewItem) -> Result<i64> {
@@ -94,43 +158,59 @@ impl Db {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// One item, with full content.
     pub fn get(&self, id: i64) -> Result<Item> {
-        self.conn.query_row(
-            "SELECT id, kind, title, url, content, summary, tags, status,
-                    created_at, due_at, interval_days, ease, repetitions
-             FROM items WHERE id = ?1",
-            params![id],
-            row_to_item,
-        )
-        .with_context(|| format!("item #{}", id))
+        self.conn
+            .query_row(
+                &format!("SELECT {ITEM_COLUMNS} FROM items WHERE id = ?1"),
+                params![id],
+                row_to_item,
+            )
+            .optional()?
+            .with_context(|| format!("no item #{id}"))
     }
 
-    /// Active items whose review is due, oldest first.
+    /// Active items whose review is due, oldest first. Content is a preview.
     pub fn due_items(&self) -> Result<Vec<Item>> {
         let now = Utc::now().to_rfc3339();
-        let mut stmt = self.conn.prepare(
-            "SELECT id, kind, title, url, content, summary, tags, status,
-                    created_at, due_at, interval_days, ease, repetitions
-             FROM items
-             WHERE status = 'active' AND due_at <= ?1
-             ORDER BY due_at ASC",
-        )?;
-        let items = stmt
-            .query_map(params![now], row_to_item)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(items)
+        self.query_items(
+            &format!(
+                "SELECT {} FROM items
+                 WHERE status = 'active' AND due_at <= ?1
+                 ORDER BY due_at ASC",
+                list_columns()
+            ),
+            params![now],
+        )
     }
 
-    /// Everything in the vault, newest first.
+    /// Everything in the vault, newest first. Content is a preview.
     pub fn all_items(&self) -> Result<Vec<Item>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, kind, title, url, content, summary, tags, status,
-                    created_at, due_at, interval_days, ease, repetitions
-             FROM items
-             ORDER BY created_at DESC",
-        )?;
+        self.query_items(
+            &format!(
+                "SELECT {} FROM items ORDER BY created_at DESC",
+                list_columns()
+            ),
+            [],
+        )
+    }
+
+    /// Active items that have never been enriched (full content).
+    pub fn unenriched_items(&self) -> Result<Vec<Item>> {
+        self.query_items(
+            &format!(
+                "SELECT {ITEM_COLUMNS} FROM items
+                 WHERE status = 'active' AND enriched_at IS NULL
+                 ORDER BY created_at ASC"
+            ),
+            [],
+        )
+    }
+
+    fn query_items(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<Item>> {
+        let mut stmt = self.conn.prepare(sql)?;
         let items = stmt
-            .query_map([], row_to_item)?
+            .query_map(params, row_to_item)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(items)
     }
@@ -144,35 +224,70 @@ impl Db {
         embedding: Option<&[f32]>,
     ) -> Result<()> {
         let tags_json = serde_json::to_string(tags)?;
-        let embedding_json =
-            embedding.map(|e| serde_json::to_string(e).unwrap_or_else(|_| "[]".into()));
-        self.conn.execute(
-            "UPDATE items SET summary = ?1, tags = ?2, embedding = ?3 WHERE id = ?4",
-            params![summary, tags_json, embedding_json, id],
-        )?;
-        Ok(())
+        let embedding_json = embedding.map(serde_json::to_string).transpose()?;
+        let now = Utc::now().to_rfc3339();
+        self.expect_one(
+            id,
+            self.conn.execute(
+                "UPDATE items SET summary = ?1, tags = ?2, embedding = ?3, enriched_at = ?4
+                 WHERE id = ?5",
+                params![summary, tags_json, embedding_json, now, id],
+            )?,
+        )
     }
 
     pub fn apply_schedule(&self, id: i64, sched: &crate::scheduler::Schedule) -> Result<()> {
-        self.conn.execute(
-            "UPDATE items SET ease = ?1, interval_days = ?2, repetitions = ?3, due_at = ?4
-             WHERE id = ?5",
-            params![
-                sched.ease,
-                sched.interval_days,
-                sched.repetitions,
-                sched.due_at.to_rfc3339(),
-                id
-            ],
-        )?;
-        Ok(())
+        self.expect_one(
+            id,
+            self.conn.execute(
+                "UPDATE items SET ease = ?1, interval_days = ?2, repetitions = ?3, due_at = ?4
+                 WHERE id = ?5",
+                params![
+                    sched.ease,
+                    sched.interval_days,
+                    sched.repetitions,
+                    sched.due_at.to_rfc3339(),
+                    id
+                ],
+            )?,
+        )
     }
 
     /// "It's dead" — keep the record, stop scheduling it.
     pub fn archive(&self, id: i64) -> Result<()> {
+        self.expect_one(
+            id,
+            self.conn.execute(
+                "UPDATE items SET status = 'archived' WHERE id = ?1",
+                params![id],
+            )?,
+        )
+    }
+
+    fn expect_one(&self, id: i64, changed: usize) -> Result<()> {
+        if changed == 0 {
+            anyhow::bail!("no item #{id}");
+        }
+        Ok(())
+    }
+
+    /// A raw setting value. See [`crate::settings::Settings`] for the typed view.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
-            "UPDATE items SET status = 'archived' WHERE id = ?1",
-            params![id],
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
         )?;
         Ok(())
     }
@@ -191,8 +306,90 @@ fn row_to_item(row: &rusqlite::Row) -> rusqlite::Result<Item> {
         status: row.get("status")?,
         created_at: row.get("created_at")?,
         due_at: row.get("due_at")?,
+        enriched_at: row.get("enriched_at")?,
         interval_days: row.get("interval_days")?,
         ease: row.get("ease")?,
         repetitions: row.get("repetitions")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_item(content: &str) -> NewItem {
+        NewItem {
+            kind: "text".into(),
+            title: "t".into(),
+            url: None,
+            content: Some(content.into()),
+        }
+    }
+
+    #[test]
+    fn migrates_to_latest_and_is_idempotent() {
+        let mut db = Db::open_in_memory().unwrap();
+        assert_eq!(db.schema_version().unwrap(), MIGRATIONS.len());
+        db.migrate().unwrap();
+        assert_eq!(db.schema_version().unwrap(), MIGRATIONS.len());
+    }
+
+    #[test]
+    fn upgrades_a_v0_vault_and_backfills_enriched_at() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap(); // pre-versioning vault: user_version = 0
+        conn.execute(
+            "INSERT INTO items (kind, title, summary, created_at, due_at)
+             VALUES ('text', 'old', 'a summary', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+            [],
+        )
+        .unwrap();
+        let db = Db::init(conn).unwrap();
+        let item = db.get(1).unwrap();
+        assert_eq!(item.enriched_at.as_deref(), Some("2026-01-01T00:00:00+00:00"));
+    }
+
+    #[test]
+    fn refuses_a_newer_vault() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", 99).unwrap();
+        assert!(Db::init(conn).is_err());
+    }
+
+    #[test]
+    fn lists_truncate_content_but_get_does_not() {
+        let db = Db::open_in_memory().unwrap();
+        let long = "x".repeat(PREVIEW_CHARS * 2);
+        let id = db.insert(&text_item(&long)).unwrap();
+        assert_eq!(db.all_items().unwrap()[0].content.as_ref().unwrap().len(), PREVIEW_CHARS);
+        assert_eq!(db.due_items().unwrap()[0].content.as_ref().unwrap().len(), PREVIEW_CHARS);
+        assert_eq!(db.get(id).unwrap().content.unwrap().len(), PREVIEW_CHARS * 2);
+    }
+
+    #[test]
+    fn missing_ids_are_errors() {
+        let db = Db::open_in_memory().unwrap();
+        assert!(db.get(42).is_err());
+        assert!(db.archive(42).is_err());
+        assert!(db.set_enrichment(42, None, &[], None).is_err());
+    }
+
+    #[test]
+    fn enrichment_marks_item_enriched() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.insert(&text_item("hello")).unwrap();
+        assert_eq!(db.unenriched_items().unwrap().len(), 1);
+        db.set_enrichment(id, None, &["a".into()], None).unwrap();
+        assert!(db.unenriched_items().unwrap().is_empty());
+        assert!(db.get(id).unwrap().enriched_at.is_some());
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let db = Db::open_in_memory().unwrap();
+        assert_eq!(db.get_setting("k").unwrap(), None);
+        db.set_setting("k", "1").unwrap();
+        db.set_setting("k", "2").unwrap();
+        assert_eq!(db.get_setting("k").unwrap().as_deref(), Some("2"));
+    }
 }

@@ -21,28 +21,38 @@ app/
 ## Quickstart
 
 ```sh
-# CLI
-cargo run -p roost-cli -- add https://example.com/some-doc
-cargo run -p roost-cli -- pop     # review what's due
-cargo run -p roost-cli -- list
-cargo run -p roost-cli -- drop 3  # it's dead
-
-# App
+# App (primary)
 cd app && npm install && npm run tauri dev
+
+# CLI — for scripts and AI agents feeding the vault
+cargo run -p roost-cli -- add https://example.com/some-doc
+echo "a note" | cargo run -p roost-cli -- add --stdin --title "Note"
+cargo run -p roost-cli -- --json list --due
+cargo run -p roost-cli -- review 3 useful
+cargo run -p roost-cli -- pop          # interactive review
 ```
+
+Every CLI command accepts `--json`. Errors go to stderr (as `{"error": ...}`
+with `--json`) with a nonzero exit. `add --no-enrich` skips Ollama for fast
+bulk loading; `roost enrich` catches up later.
 
 The vault lives at `~/.roost/roost.db` (override with `$ROOST_DB`).
 
-## Config (env vars)
+## Config
 
-| Var | Default | What |
+Settings are stored in the vault, so the app and CLI share them
+(`roost settings`, `roost settings set <key> <value>`). Env vars override:
+
+| Setting | Env override | Default |
 |---|---|---|
-| `ROOST_DB` | `~/.roost/roost.db` | vault location |
-| `OLLAMA_HOST` | `http://localhost:11434` | Ollama server |
-| `ROOST_CHAT_MODEL` | `llama3.1:8b` | summarizer / tagger |
-| `ROOST_EMBED_MODEL` | `nomic-embed-text` | embeddings for dedupe |
+| `ollama_host` | `OLLAMA_HOST` | `http://localhost:11434` |
+| `chat_model` | `ROOST_CHAT_MODEL` | `llama3.1:8b` (falls back to any installed chat model) |
+| `embed_model` | `ROOST_EMBED_MODEL` | `nomic-embed-text` |
+| `min_summary_chars` | — | `280` (shorter text isn't summarized, just tagged) |
 
 Enrichment is best-effort: if Ollama isn't running, items still save.
+
+See [docs/PLAN.md](docs/PLAN.md) for the build plan.
 
 ## Roadmap
 

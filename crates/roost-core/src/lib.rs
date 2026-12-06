@@ -1,6 +1,9 @@
 pub mod capture;
 pub mod db;
 pub mod enrich;
+pub mod ingest;
 pub mod scheduler;
+pub mod settings;
 
 pub use db::{Db, Item, NewItem};
+pub use settings::Settings;

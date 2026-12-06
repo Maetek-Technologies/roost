@@ -1,7 +1,19 @@
-use anyhow::Result;
-use clap::{Parser, Subcommand};
-use roost_core::{capture, db, enrich, scheduler};
-use std::io::Write;
+//! `roost` — the CLI companion to the roost app.
+//!
+//! Every command takes `--json` for machine-readable output, so scripts and AI
+//! agents can feed and query the vault. Errors in JSON mode are printed to
+//! stderr as `{"error": "..."}` with a nonzero exit code.
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Parser, Subcommand, ValueEnum};
+use roost_core::enrich::{Enricher, Enrichment};
+use roost_core::ingest::{self, Input};
+use roost_core::scheduler::{self, Outcome};
+use roost_core::settings::{self, Settings};
+use roost_core::{Db, Item};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::io::{Read, Write};
 
 #[derive(Parser)]
 #[command(
@@ -10,6 +22,9 @@ use std::io::Write;
     about = "Anki for your dev brain — save it, and it comes back to you."
 )]
 struct Cli {
+    /// Machine-readable JSON output (for scripts and agents)
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -17,108 +32,351 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Capture a URL or a snippet of text
-    Add { value: String },
-    /// Pop today's due items back and review them
+    Add {
+        /// URL or text to save (omit with --stdin)
+        value: Option<String>,
+        /// Read the value from stdin instead
+        #[arg(long)]
+        stdin: bool,
+        /// Use this title instead of the page title / first line
+        #[arg(long)]
+        title: Option<String>,
+        /// Skip AI enrichment (run `roost enrich` later)
+        #[arg(long)]
+        no_enrich: bool,
+    },
+    /// List items in the vault
+    List {
+        #[arg(long, value_enum, default_value_t = StatusFilter::All)]
+        status: StatusFilter,
+        /// Only active items due for review now
+        #[arg(long)]
+        due: bool,
+    },
+    /// Show one item in full
+    Show { id: i64 },
+    /// Record a review verdict: useful | hard | snooze | dead
+    Review { id: i64, verdict: String },
+    /// Interactively review today's due items
     Pop,
-    /// List everything in the vault
-    List,
     /// Archive an item — it's dead
     Drop { id: i64 },
     /// (Re-)run AI enrichment on an item, or every un-enriched item
     Enrich { id: Option<i64> },
+    /// Show or change settings shared with the app
+    Settings {
+        #[command(subcommand)]
+        action: Option<SettingsCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SettingsCmd {
+    /// Change a stored setting (env vars still override it)
+    Set { key: String, value: String },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum StatusFilter {
+    Active,
+    Archived,
+    All,
+}
+
+/// Where output goes: JSON for machines, prose for people.
+#[derive(Clone, Copy)]
+struct Out {
+    json: bool,
+}
+
+impl Out {
+    /// Print `value` as JSON, or run `human` to print prose.
+    fn emit<T: Serialize>(self, value: &T, human: impl FnOnce()) -> Result<()> {
+        if self.json {
+            println!("{}", serde_json::to_string_pretty(value)?);
+        } else {
+            human();
+        }
+        Ok(())
+    }
+
+    /// A progress line that only humans see.
+    fn note(self, msg: impl AsRef<str>) {
+        if !self.json {
+            println!("{}", msg.as_ref());
+        }
+    }
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
+    // Exit quietly when piped into `head` and friends instead of panicking.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let cli = Cli::parse();
-    let db = db::Db::open_default()?;
-    match cli.cmd {
-        Cmd::Add { value } => add(&db, value).await,
-        Cmd::Pop => pop(&db),
-        Cmd::List => list(&db),
-        Cmd::Drop { id } => {
-            db.archive(id)?;
-            println!("dropped #{} — it's dead. Summary kept.", id);
-            Ok(())
+    let out = Out { json: cli.json };
+    if let Err(e) = run(cli.cmd, out).await {
+        if out.json {
+            eprintln!("{}", json!({ "error": format!("{e:#}") }));
+        } else {
+            eprintln!("error: {e:#}");
         }
-        Cmd::Enrich { id } => enrich(&db, id).await,
+        std::process::exit(1);
     }
 }
 
-async fn enrich(db: &db::Db, id: Option<i64>) -> Result<()> {
-    let targets: Vec<db::Item> = match id {
+async fn run(cmd: Cmd, out: Out) -> Result<()> {
+    let db = Db::open_default()?;
+    match cmd {
+        Cmd::Add {
+            value,
+            stdin,
+            title,
+            no_enrich,
+        } => add(&db, out, read_value(value, stdin)?, title, !no_enrich).await,
+        Cmd::List { status, due } => list(&db, out, status, due),
+        Cmd::Show { id } => show(&db, out, id),
+        Cmd::Review { id, verdict } => {
+            let outcome = parse_verdict(&verdict)?;
+            review(&db, out, id, outcome)
+        }
+        Cmd::Pop => {
+            if out.json {
+                bail!("pop is interactive; use `list --due --json` + `review`");
+            }
+            pop(&db)
+        }
+        Cmd::Drop { id } => review(&db, out, id, Outcome::Dead),
+        Cmd::Enrich { id } => enrich(&db, out, id).await,
+        Cmd::Settings { action: None } => show_settings(&db, out),
+        Cmd::Settings {
+            action: Some(SettingsCmd::Set { key, value }),
+        } => set_setting(&db, out, &key, &value),
+    }
+}
+
+fn read_value(value: Option<String>, stdin: bool) -> Result<String> {
+    match (value, stdin) {
+        (Some(v), false) => Ok(v),
+        (None, true) => {
+            let mut buf = String::new();
+            std::io::stdin()
+                .read_to_string(&mut buf)
+                .context("reading stdin")?;
+            Ok(buf.trim().to_string())
+        }
+        (Some(_), true) => bail!("give a VALUE or --stdin, not both"),
+        (None, false) => bail!("nothing to add: give a URL/text, or --stdin"),
+    }
+}
+
+fn parse_verdict(verdict: &str) -> Result<Outcome> {
+    Outcome::parse(verdict)
+        .ok_or_else(|| anyhow!("unknown verdict '{verdict}' (useful | hard | snooze | dead)"))
+}
+
+// ---------------------------------------------------------------- add / enrich
+
+async fn add(
+    db: &Db,
+    out: Out,
+    value: String,
+    title: Option<String>,
+    enrich: bool,
+) -> Result<()> {
+    let input = match Input::parse(&value) {
+        Input::Text { text, .. } => Input::Text {
+            text,
+            title: title.clone(),
+        },
+        url => url,
+    };
+    let mut new = ingest::prepare(input).await?;
+    if let Some(t) = title.filter(|t| !t.trim().is_empty()) {
+        new.title = t.trim().to_string(); // also overrides a fetched page title
+    }
+    let id = db.insert(&new)?;
+    out.note(format!("saved #{id} — {}", new.title));
+
+    if enrich {
+        let text = new.content.as_deref().unwrap_or_default();
+        let enricher = Enricher::new(&Settings::effective(db)?);
+        match enrich_one(db, &enricher, id, text).await? {
+            Some(e) => out.note(describe_enrichment("  ", &e)),
+            None => out.note("  (ollama unreachable — saved without enrichment)"),
+        }
+    } else {
+        out.note("  (enrichment skipped — `roost enrich` to run it later)");
+    }
+
+    let item = db.get(id)?;
+    out.emit(&item, || {})
+}
+
+/// The one enrichment path: ask Ollama, store whatever came back.
+/// `None` means Ollama was unreachable and nothing was stored.
+async fn enrich_one(
+    db: &Db,
+    enricher: &Enricher,
+    id: i64,
+    text: &str,
+) -> Result<Option<Enrichment>> {
+    let enrichment = enricher.enrich(text).await;
+    ingest::store_enrichment(db, id, enrichment.as_ref())?;
+    Ok(enrichment)
+}
+
+fn describe_enrichment(indent: &str, e: &Enrichment) -> String {
+    let mut lines = Vec::new();
+    if let Some(s) = &e.summary {
+        lines.push(format!("{indent}summary: {s}"));
+    }
+    if !e.tags.is_empty() {
+        lines.push(format!("{indent}tags:    {}", e.tags.join(", ")));
+    }
+    if lines.is_empty() {
+        lines.push(format!("{indent}(enriched — nothing to add)"));
+    }
+    lines.join("\n")
+}
+
+async fn enrich(db: &Db, out: Out, id: Option<i64>) -> Result<()> {
+    let targets = match id {
         Some(id) => vec![db.get(id)?],
-        None => db
-            .all_items()?
-            .into_iter()
-            .filter(|i| i.status == "active" && i.summary.is_none())
-            .collect(),
+        None => db.unenriched_items()?,
     };
     if targets.is_empty() {
-        println!("nothing to enrich — every active item already has a summary.");
-        return Ok(());
+        out.note("nothing to enrich — every active item is already enriched.");
+        return out.emit(&Vec::<Value>::new(), || {});
     }
-    let enricher = enrich::Enricher::new();
+    let enricher = Enricher::new(&Settings::effective(db)?);
+    let mut results = Vec::new();
     for item in targets {
-        let Some(text) = item.content.clone() else {
-            println!("#{} — no content stored, skipped", item.id);
+        let Some(text) = item.content.as_deref() else {
+            out.note(format!("#{} — no content stored, skipped", item.id));
+            results.push(json!({ "id": item.id, "status": "no_content" }));
             continue;
         };
-        match enricher.summarize(&text).await {
-            Some(summary) => {
-                let tags = enricher.tags(&text).await.unwrap_or_default();
-                let embedding = enricher.embed(&text).await;
-                db.set_enrichment(item.id, Some(&summary), &tags, embedding.as_deref())?;
-                println!("#{} enriched — {}", item.id, summary);
-                if !tags.is_empty() {
-                    println!("   tags: {}", tags.join(", "));
-                }
+        match enrich_one(db, &enricher, item.id, text).await? {
+            Some(e) => {
+                out.note(format!("#{} enriched — {}", item.id, item.title));
+                out.note(describe_enrichment("   ", &e));
+                results.push(json!({ "id": item.id, "status": "enriched", "item": db.get(item.id)? }));
             }
-            None => println!("#{} — ollama unreachable, skipped", item.id),
+            None => {
+                out.note(format!("#{} — ollama unreachable, skipped", item.id));
+                results.push(json!({ "id": item.id, "status": "unreachable" }));
+            }
         }
     }
-    Ok(())
+    out.emit(&results, || {})
 }
 
-async fn add(db: &db::Db, value: String) -> Result<()> {
-    let is_url = value.starts_with("http://") || value.starts_with("https://");
-    let (kind, title, url, content) = if is_url {
-        let cap = capture::fetch_url(&value).await?;
-        ("url".to_string(), cap.title, Some(value.clone()), Some(cap.text))
+// ---------------------------------------------------------------- read
+
+fn list(db: &Db, out: Out, status: StatusFilter, due: bool) -> Result<()> {
+    let items: Vec<Item> = if due {
+        if status == StatusFilter::Archived {
+            bail!("--due only applies to active items");
+        }
+        db.due_items()?
     } else {
-        let first_line = value.lines().next().unwrap_or("untitled").trim();
-        let title: String = first_line.chars().take(80).collect();
-        ("text".to_string(), title, None, Some(value.clone()))
+        db.all_items()?
+            .into_iter()
+            .filter(|i| match status {
+                StatusFilter::All => true,
+                StatusFilter::Active => i.status == "active",
+                StatusFilter::Archived => i.status == "archived",
+            })
+            .collect()
     };
-
-    let item = db::NewItem {
-        kind,
-        title: title.clone(),
-        url,
-        content: content.clone(),
-    };
-    let id = db.insert(&item)?;
-    println!("saved #{} — {}", id, title);
-
-    // Enrich with local AI (best-effort; the save already succeeded).
-    let Some(text) = content else { return Ok(()) };
-    let enricher = enrich::Enricher::new();
-    match enricher.summarize(&text).await {
-        Some(summary) => {
-            let tags = enricher.tags(&text).await.unwrap_or_default();
-            let embedding = enricher.embed(&text).await;
-            db.set_enrichment(id, Some(&summary), &tags, embedding.as_deref())?;
-            println!("  summary: {}", summary);
-            if !tags.is_empty() {
-                println!("  tags:    {}", tags.join(", "));
-            }
+    out.emit(&items, || {
+        if items.is_empty() {
+            println!("nothing here — `roost add <url>` to start.");
         }
-        None => println!("  (ollama unreachable — saved without enrichment)"),
-    }
-    Ok(())
+        for item in &items {
+            let marker = if item.status == "active" { " " } else { "x" };
+            println!(
+                "{} #{}  {:<28}  due {}  [{}]",
+                marker,
+                item.id,
+                item.title.chars().take(28).collect::<String>(),
+                short_date(&item.due_at),
+                item.tags.join(", ")
+            );
+        }
+    })
 }
 
-fn pop(db: &db::Db) -> Result<()> {
+fn show(db: &Db, out: Out, id: i64) -> Result<()> {
+    let item = db.get(id)?;
+    out.emit(&item, || {
+        println!("#{} {}  [{}]", item.id, item.title, item.status);
+        if let Some(u) = &item.url {
+            println!("url:      {u}");
+        }
+        if !item.tags.is_empty() {
+            println!("tags:     {}", item.tags.join(", "));
+        }
+        println!(
+            "schedule: due {} · seen {}× · interval {:.1}d · ease {:.2}",
+            short_date(&item.due_at),
+            item.repetitions,
+            item.interval_days,
+            item.ease
+        );
+        println!(
+            "saved:    {} · enriched {}",
+            short_date(&item.created_at),
+            item.enriched_at
+                .as_deref()
+                .map(short_date)
+                .unwrap_or_else(|| "never".into())
+        );
+        if let Some(s) = &item.summary {
+            println!("\n{s}");
+        }
+        if let Some(c) = &item.content {
+            println!("\n---\n{c}");
+        }
+    })
+}
+
+/// A stored UTC timestamp as a local calendar date (stored dates are UTC, so
+/// slicing the string would show tomorrow's date every evening).
+fn short_date(rfc3339: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(rfc3339)
+        .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|_| rfc3339.get(..10).unwrap_or(rfc3339).to_string())
+}
+
+// ---------------------------------------------------------------- review
+
+/// Apply a verdict. Returns a one-line human description of what happened.
+fn apply_verdict(db: &Db, id: i64, outcome: Outcome) -> Result<String> {
+    if outcome == Outcome::Dead {
+        db.archive(id)?;
+        return Ok(format!("dropped #{id} — it's dead. Summary kept."));
+    }
+    let item = db.get(id)?;
+    let sched = scheduler::next_state(item.ease, item.interval_days, item.repetitions, outcome);
+    db.apply_schedule(id, &sched)?;
+    Ok(format!(
+        "#{id} next review in {:.1} days ({})",
+        (sched.due_at - chrono::Utc::now()).num_hours() as f64 / 24.0,
+        sched.due_at.with_timezone(&chrono::Local).format("%Y-%m-%d")
+    ))
+}
+
+fn review(db: &Db, out: Out, id: i64, outcome: Outcome) -> Result<()> {
+    let msg = apply_verdict(db, id, outcome)?;
+    let item = db.get(id)?;
+    out.emit(&item, || println!("{msg}"))
+}
+
+fn pop(db: &Db) -> Result<()> {
     let due = db.due_items()?;
     if due.is_empty() {
         println!("nothing due — the roost is quiet. `roost add <url>` to save something.");
@@ -131,57 +389,105 @@ fn pop(db: &db::Db) -> Result<()> {
     for item in &due {
         println!("#{} {}", item.id, item.title);
         if let Some(u) = &item.url {
-            println!("   {}", u);
+            println!("   {u}");
         }
-        if let Some(s) = &item.summary {
-            println!("   {}", s);
+        match &item.summary {
+            Some(s) => println!("   {s}"),
+            None => {
+                if let Some(c) = &item.content {
+                    println!("   {}", c.chars().take(280).collect::<String>());
+                }
+            }
         }
         if !item.tags.is_empty() {
             println!("   [{}]", item.tags.join(", "));
         }
+        let Some(outcome) = prompt_verdict()? else {
+            return Ok(());
+        };
+        println!("   {}", apply_verdict(db, item.id, outcome)?);
+    }
+    Ok(())
+}
+
+/// Ask until we get a verdict. `None` = quit (q, or end of input).
+fn prompt_verdict() -> Result<Option<Outcome>> {
+    loop {
         print!("   verdict> ");
         std::io::stdout().flush()?;
         let mut line = String::new();
-        std::io::stdin().read_line(&mut line)?;
+        if std::io::stdin().read_line(&mut line)? == 0 {
+            println!();
+            return Ok(None);
+        }
         match line.trim() {
-            "u" => apply(db, item.id, scheduler::Outcome::Useful)?,
-            "h" => apply(db, item.id, scheduler::Outcome::Hard)?,
-            "s" => apply(db, item.id, scheduler::Outcome::Snooze)?,
-            "d" => {
-                db.archive(item.id)?;
-                println!("   dropped.");
-            }
-            "q" | "" => break,
-            _ => println!("   (u / h / s / d / q)"),
+            "q" | "quit" => return Ok(None),
+            s => match Outcome::parse(s) {
+                Some(o) => return Ok(Some(o)),
+                None => println!("   (u / h / s / d / q)"),
+            },
         }
     }
-    Ok(())
 }
 
-fn apply(db: &db::Db, id: i64, outcome: scheduler::Outcome) -> Result<()> {
-    let item = db.get(id)?;
-    let sched = scheduler::next_state(item.ease, item.interval_days, item.repetitions, outcome);
-    db.apply_schedule(id, &sched)?;
-    println!("   next review in {:.1} days", sched.interval_days);
-    Ok(())
+// ---------------------------------------------------------------- settings
+
+/// Fields currently overridden by a (non-empty) environment variable.
+fn env_overridden() -> Vec<(&'static str, &'static str)> {
+    settings::ENV_OVERRIDES
+        .iter()
+        .filter(|(var, _)| std::env::var(var).is_ok_and(|v| !v.trim().is_empty()))
+        .map(|(var, field)| (*var, *field))
+        .collect()
 }
 
-fn list(db: &db::Db) -> Result<()> {
-    let items = db.all_items()?;
-    if items.is_empty() {
-        println!("vault is empty — `roost add <url>` to start.");
-        return Ok(());
-    }
-    for item in items {
-        let marker = if item.status == "active" { " " } else { "x" };
-        println!(
-            "{} #{}  {:<28}  due {}  [{}]",
-            marker,
-            item.id,
-            item.title.chars().take(28).collect::<String>(),
-            item.due_at.chars().take(10).collect::<String>(),
-            item.tags.join(", ")
-        );
-    }
-    Ok(())
+fn show_settings(db: &Db, out: Out) -> Result<()> {
+    let effective = Settings::effective(db)?;
+    let overridden = env_overridden();
+    let report = json!({
+        "settings": effective,
+        "env_overrides": overridden.iter().map(|(_, f)| f).collect::<Vec<_>>(),
+    });
+    out.emit(&report, || {
+        if let Value::Object(fields) = &report["settings"] {
+            for (key, value) in fields {
+                let shown = value.as_str().map(str::to_string).unwrap_or(value.to_string());
+                match overridden.iter().find(|(_, f)| f == key) {
+                    Some((var, _)) => println!("{key:<18} {shown}   (from ${var})"),
+                    None => println!("{key:<18} {shown}"),
+                }
+            }
+        }
+    })
+}
+
+fn set_setting(db: &Db, out: Out, key: &str, value: &str) -> Result<()> {
+    let mut fields = match serde_json::to_value(Settings::stored(db)?)? {
+        Value::Object(map) => map,
+        _ => unreachable!("Settings serializes to an object"),
+    };
+    let current = fields.get(key).ok_or_else(|| {
+        let known: Vec<_> = fields.keys().map(String::as_str).collect();
+        anyhow!("unknown setting '{key}' (known: {})", known.join(", "))
+    })?;
+    let parsed = match current {
+        Value::Number(_) => json!(value
+            .parse::<usize>()
+            .with_context(|| format!("{key} must be a whole number"))?),
+        _ => Value::String(value.to_string()),
+    };
+    fields.insert(key.to_string(), parsed);
+    let updated: Settings = serde_json::from_value(Value::Object(fields))?;
+    updated.save(db)?;
+
+    let shadowed_by = env_overridden()
+        .into_iter()
+        .find(|(_, f)| *f == key)
+        .map(|(var, _)| var);
+    out.emit(&updated, || {
+        println!("{key} = {value}");
+        if let Some(var) = shadowed_by {
+            println!("  note: ${var} is set and overrides this until unset");
+        }
+    })
 }

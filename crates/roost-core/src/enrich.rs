@@ -5,59 +5,96 @@ use serde::{Deserialize, Serialize};
 ///
 /// Model resolution: the configured models are preferred, but if they aren't
 /// present we fall back to whatever the local Ollama actually has — the first
-/// model for chat, and any model with "embed" in its name for embeddings.
+/// non-embedding model for chat, and any model with "embed" in its name for
+/// embeddings.
 pub struct Enricher {
     client: reqwest::Client,
     base_url: String,
     chat_model: String,
     embed_model: String,
+    min_summary_chars: usize,
 }
 
-impl Default for Enricher {
-    fn default() -> Self {
-        Self::new()
-    }
+/// What enrichment produced for one piece of text.
+#[derive(Debug, Clone, Default)]
+pub struct Enrichment {
+    /// `None` for short text (it speaks for itself) or if the model failed.
+    pub summary: Option<String>,
+    pub tags: Vec<String>,
+    /// `None` when no embedding model is installed.
+    pub embedding: Option<Vec<f32>>,
 }
 
 impl Enricher {
-    pub fn new() -> Self {
+    pub fn new(settings: &crate::settings::Settings) -> Self {
         Self {
-            // Fail fast if Ollama isn't listening, but give a local 8B model
+            // Fail fast if Ollama isn't listening, but give a local model
             // room to generate.
             client: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(3))
                 .timeout(std::time::Duration::from_secs(120))
                 .build()
                 .unwrap_or_default(),
-            base_url: std::env::var("OLLAMA_HOST")
-                .unwrap_or_else(|_| "http://localhost:11434".to_string()),
-            chat_model: std::env::var("ROOST_CHAT_MODEL")
-                .unwrap_or_else(|_| "llama3.1:8b".to_string()),
-            embed_model: std::env::var("ROOST_EMBED_MODEL")
-                .unwrap_or_else(|_| "nomic-embed-text".to_string()),
+            base_url: settings.ollama_host.trim_end_matches('/').to_string(),
+            chat_model: settings.chat_model.clone(),
+            embed_model: settings.embed_model.clone(),
+            min_summary_chars: settings.min_summary_chars,
         }
     }
 
+    /// Summary + tags + embedding in one go. Returns `None` only when Ollama
+    /// is unreachable (or has no models), so callers can tell "failed" from
+    /// "enriched, but nothing to summarize".
+    pub async fn enrich(&self, text: &str) -> Option<Enrichment> {
+        let models = self.models().await?;
+        let chat = self.pick_chat(&models)?;
+        let summary = if text.chars().count() < self.min_summary_chars {
+            None
+        } else {
+            self.summarize_with(&chat, text).await
+        };
+        let tags = self.tags_with(&chat, text).await;
+        if summary.is_none() && tags.is_none() {
+            // Every chat call failed (or was skipped and the one that ran
+            // failed): treat as unreachable rather than marking the item
+            // enriched with nothing.
+            return None;
+        }
+        let embedding = match self.pick_embed(&models) {
+            Some(m) => self.embed_with(&m, text).await,
+            None => None,
+        };
+        Some(Enrichment {
+            summary,
+            tags: tags.unwrap_or_default(),
+            embedding,
+        })
+    }
+
+    /// Models installed on the local Ollama (empty vec if none), or `None`
+    /// if Ollama isn't reachable. Used by the settings screen too.
+    pub async fn installed_models(&self) -> Option<Vec<String>> {
+        self.models().await
+    }
+
     /// A two-sentence summary of the given text.
-    pub async fn summarize(&self, text: &str) -> Option<String> {
-        let model = self.resolve_chat().await?;
+    async fn summarize_with(&self, model: &str, text: &str) -> Option<String> {
         let prompt = format!(
             "Summarize the following in at most two sentences. \
              Be concrete; no preamble.\n\n{}\n",
             truncate(text, 6000)
         );
-        self.chat(&model, &prompt).await
+        self.chat(model, &prompt).await
     }
 
     /// 3-6 short tags as a JSON array, e.g. ["rust", "sqlite", "srs"].
-    pub async fn tags(&self, text: &str) -> Option<Vec<String>> {
-        let model = self.resolve_chat().await?;
+    async fn tags_with(&self, model: &str, text: &str) -> Option<Vec<String>> {
         let prompt = format!(
             "Give 3 to 6 short lowercase tags for the following text, \
              as a bare JSON array of strings. No commentary.\n\n{}\n",
             truncate(text, 4000)
         );
-        let raw = self.chat(&model, &prompt).await?;
+        let raw = self.chat(model, &prompt).await?;
         // Models love code fences; strip them.
         let cleaned = raw
             .trim()
@@ -70,8 +107,7 @@ impl Enricher {
 
     /// An embedding vector for dedupe / similarity. `None` when no embedding
     /// model is available locally.
-    pub async fn embed(&self, text: &str) -> Option<Vec<f32>> {
-        let model = self.resolve_embed().await?;
+    async fn embed_with(&self, model: &str, text: &str) -> Option<Vec<f32>> {
         #[derive(Serialize)]
         struct Req<'a> {
             model: &'a str,
@@ -82,7 +118,7 @@ impl Enricher {
             embeddings: Vec<Vec<f32>>,
         }
         let req = Req {
-            model: &model,
+            model,
             input: truncate(text, 8000),
         };
         let res: Res = self
@@ -147,30 +183,28 @@ impl Enricher {
         Some(res.models.into_iter().map(|m| m.name).collect())
     }
 
-    /// Preferred chat model if installed; otherwise the family prefix;
-    /// otherwise whatever is installed first.
-    async fn resolve_chat(&self) -> Option<String> {
-        let models = self.models().await?;
+    /// Preferred chat model if installed; otherwise one from the same family;
+    /// otherwise the first installed model that isn't an embedder.
+    fn pick_chat(&self, models: &[String]) -> Option<String> {
         let family = self.chat_model.split(':').next().unwrap_or("");
         models
             .iter()
             .find(|m| **m == self.chat_model)
-            .or_else(|| models.iter().find(|m| m.starts_with(family)))
-            .or_else(|| models.first())
-            .cloned()
-    }
-
-    /// Any locally installed model that looks like an embedder.
-    async fn resolve_embed(&self) -> Option<String> {
-        let models = self.models().await?;
-        models
-            .iter()
-            .find(|m| **m == self.embed_model)
             .or_else(|| {
                 models
                     .iter()
-                    .find(|m| m.to_lowercase().contains("embed"))
+                    .find(|m| !family.is_empty() && m.starts_with(family))
             })
+            .or_else(|| models.iter().find(|m| !is_embedder(m)))
+            .cloned()
+    }
+
+    /// The configured embedder if installed, else any model that looks like one.
+    fn pick_embed(&self, models: &[String]) -> Option<String> {
+        models
+            .iter()
+            .find(|m| **m == self.embed_model || m.split(':').next() == Some(&self.embed_model))
+            .or_else(|| models.iter().find(|m| is_embedder(m)))
             .cloned()
     }
 
@@ -221,6 +255,10 @@ impl Enricher {
     }
 }
 
+fn is_embedder(model: &str) -> bool {
+    model.to_lowercase().contains("embed")
+}
+
 fn truncate(text: &str, max_chars: usize) -> &str {
     if text.chars().count() <= max_chars {
         return text;
@@ -231,4 +269,54 @@ fn truncate(text: &str, max_chars: usize) -> &str {
         .map(|(i, _)| i)
         .unwrap_or(text.len());
     &text[..byte_idx]
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+
+    fn enricher(chat: &str, embed: &str) -> Enricher {
+        Enricher::new(&Settings {
+            chat_model: chat.into(),
+            embed_model: embed.into(),
+            ..Default::default()
+        })
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn chat_prefers_exact_then_family_then_non_embedder() {
+        let m = names(&["nomic-embed-text:latest", "qwen4:latest", "llama3.1:70b"]);
+        assert_eq!(enricher("qwen4:latest", "").pick_chat(&m).unwrap(), "qwen4:latest");
+        assert_eq!(enricher("llama3.1:8b", "").pick_chat(&m).unwrap(), "llama3.1:70b");
+        // Never falls back to an embedding model for chat.
+        assert_eq!(enricher("mistral", "").pick_chat(&m).unwrap(), "qwen4:latest");
+        assert_eq!(enricher("x", "").pick_chat(&names(&["nomic-embed-text"])), None);
+    }
+
+    #[test]
+    fn embed_matches_untagged_name_or_any_embedder() {
+        let m = names(&["qwen4:latest", "nomic-embed-text:latest"]);
+        assert_eq!(
+            enricher("", "nomic-embed-text").pick_embed(&m).unwrap(),
+            "nomic-embed-text:latest"
+        );
+        assert_eq!(
+            enricher("", "other").pick_embed(&m).unwrap(),
+            "nomic-embed-text:latest"
+        );
+        assert_eq!(enricher("", "x").pick_embed(&names(&["qwen4:latest"])), None);
+    }
+
+    #[test]
+    fn host_trailing_slash_is_trimmed() {
+        let e = Enricher::new(&Settings {
+            ollama_host: "http://h:1/".into(),
+            ..Default::default()
+        });
+        assert_eq!(e.base_url, "http://h:1");
+    }
 }
