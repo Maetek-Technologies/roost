@@ -2,7 +2,7 @@
 
 ## Decisions (2026-12-05)
 
-- **Personal tool, macOS only** for now. No signing/notarization, no Windows/Linux.
+- **Personal tool, macOS only** for now. Ad-hoc signed (no Developer ID or notarization); no Windows/Linux.
 - **App is primary and must do everything.** The CLI supplements it — mainly so
   AI agents and scripts can feed the vault. CLI commands get `--json` output and
   non-interactive forms.
