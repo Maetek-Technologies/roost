@@ -71,6 +71,12 @@ const MIGRATIONS: &[&str] = &[
     );
     ALTER TABLE items ADD COLUMN enriched_at TEXT;
     UPDATE items SET enriched_at = created_at WHERE summary IS NOT NULL;",
+    // v3: pairs the user said aren't duplicates (a < b).
+    "CREATE TABLE not_duplicates (
+        a INTEGER NOT NULL,
+        b INTEGER NOT NULL,
+        PRIMARY KEY (a, b)
+    );",
 ];
 
 const ITEM_COLUMNS: &str = "id, kind, title, url, content, summary, tags, status,
@@ -292,7 +298,95 @@ impl Db {
             id,
             self.conn
                 .execute("DELETE FROM items WHERE id = ?1", params![id])?,
+        )?;
+        self.conn.execute(
+            "DELETE FROM not_duplicates WHERE a = ?1 OR b = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    /// "Bring it back": active and due now, schedule otherwise kept. Used
+    /// when something you already have is captured again.
+    pub fn bump(&self, id: i64) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        self.expect_one(
+            id,
+            self.conn.execute(
+                "UPDATE items SET status = 'active', due_at = ?1 WHERE id = ?2",
+                params![now, id],
+            )?,
         )
+    }
+
+    // ---- dedupe support
+
+    /// Every stored embedding, any status.
+    pub fn embeddings(&self) -> Result<Vec<(i64, Vec<f32>)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, embedding FROM items WHERE embedding IS NOT NULL")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // A corrupt embedding is skipped, not fatal: it just won't dedupe.
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, json)| serde_json::from_str(&json).ok().map(|e| (id, e)))
+            .collect())
+    }
+
+    /// Items with content but no embedding (e.g. enriched before an
+    /// embedding model was installed), any status, oldest first.
+    pub fn items_missing_embedding(&self) -> Result<Vec<Item>> {
+        self.query_items(
+            &format!(
+                "SELECT {ITEM_COLUMNS} FROM items
+                 WHERE embedding IS NULL AND content IS NOT NULL AND content != ''
+                 ORDER BY created_at ASC"
+            ),
+            [],
+        )
+    }
+
+    pub fn set_embedding(&self, id: i64, embedding: &[f32]) -> Result<()> {
+        self.expect_one(
+            id,
+            self.conn.execute(
+                "UPDATE items SET embedding = ?1 WHERE id = ?2",
+                params![serde_json::to_string(embedding)?, id],
+            )?,
+        )
+    }
+
+    /// (id, url) for every item that has a URL, any status.
+    pub fn urls(&self) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, url FROM items WHERE url IS NOT NULL ORDER BY id")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Remember that two items are not duplicates.
+    pub fn dismiss_duplicate(&self, a: i64, b: i64) -> Result<()> {
+        let (a, b) = (a.min(b), a.max(b));
+        self.conn.execute(
+            "INSERT OR IGNORE INTO not_duplicates (a, b) VALUES (?1, ?2)",
+            params![a, b],
+        )?;
+        Ok(())
+    }
+
+    /// Pairs marked "not duplicates", as (smaller id, larger id).
+    pub fn dismissed_duplicates(&self) -> Result<std::collections::HashSet<(i64, i64)>> {
+        let mut stmt = self.conn.prepare("SELECT a, b FROM not_duplicates")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
 
     /// User edits: new title and tags. Tags are normalized (trimmed,

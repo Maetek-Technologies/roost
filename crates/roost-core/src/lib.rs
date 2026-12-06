@@ -1,5 +1,6 @@
 pub mod capture;
 pub mod db;
+pub mod dedupe;
 pub mod enrich;
 pub mod ingest;
 pub mod scheduler;

@@ -107,6 +107,16 @@ pub fn run() {
             });
             tray::create(app.handle())?;
             background::spawn(app.handle().clone());
+            // Catch up on embeddings (e.g. after installing an embedding
+            // model) so duplicate checks cover the whole vault.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                match pipeline::backfill_embeddings(&handle).await {
+                    Ok(0) => {}
+                    Ok(n) => eprintln!("roost: embedded {n} item(s) for dedupe"),
+                    Err(e) => eprintln!("roost: embedding backfill failed: {e:#}"),
+                }
+            });
 
             // A bad or taken hotkey shouldn't stop roost from starting; the
             // settings screen reports it when you try to change it.
@@ -140,6 +150,10 @@ pub fn run() {
             commands::get_item,
             commands::review_item,
             commands::add_item,
+            commands::bump_item,
+            commands::check_url,
+            commands::find_duplicates,
+            commands::dismiss_duplicate,
             commands::update_item,
             commands::archive_item,
             commands::restore_item,

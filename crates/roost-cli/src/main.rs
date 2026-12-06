@@ -7,7 +7,8 @@
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use roost_core::enrich::{Enricher, Enrichment};
-use roost_core::ingest::{self, Input};
+use roost_core::dedupe::{self, MatchKind};
+use roost_core::ingest::{self, AddOptions, Added, Input, OnDuplicate};
 use roost_core::scheduler::{self, Outcome};
 use roost_core::settings::{self, Settings};
 use roost_core::{Db, Item};
@@ -41,9 +42,16 @@ enum Cmd {
         /// Use this title instead of the page title / first line
         #[arg(long)]
         title: Option<String>,
-        /// Skip AI enrichment (run `roost enrich` later)
+        /// Skip AI enrichment (run `roost enrich` later). Also skips the
+        /// similarity check; same-URL duplicates are still caught.
         #[arg(long)]
         no_enrich: bool,
+        /// Save even if it duplicates something already in the vault
+        #[arg(long, conflicts_with = "bump")]
+        force: bool,
+        /// If it's a duplicate, bring the existing item back for review instead
+        #[arg(long)]
+        bump: bool,
     },
     /// List items in the vault
     List {
@@ -79,8 +87,17 @@ enum Cmd {
         #[arg(long)]
         tags: Option<String>,
     },
-    /// (Re-)run AI enrichment on an item, or every un-enriched item
+    /// (Re-)run AI enrichment on an item, or every un-enriched item (and
+    /// embed items that are missing an embedding)
     Enrich { id: Option<i64> },
+    /// List likely duplicates already in the vault
+    Dupes {
+        /// Similarity cutoff (0.5–1.0); defaults to the dedupe_threshold setting
+        #[arg(long)]
+        threshold: Option<f64>,
+        #[command(subcommand)]
+        action: Option<DupesCmd>,
+    },
     /// Show or change settings shared with the app
     Settings {
         #[command(subcommand)]
@@ -93,6 +110,16 @@ enum SettingsCmd {
     /// Change a stored setting (env vars still override it)
     Set { key: String, value: String },
 }
+
+#[derive(Subcommand)]
+enum DupesCmd {
+    /// Mark two items as not duplicates, so they stop being listed
+    Dismiss { a: i64, b: i64 },
+}
+
+/// Exit code for `add` when the capture duplicates an existing item and
+/// nothing was saved (neither --force nor --bump).
+const EXIT_DUPLICATE: i32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum StatusFilter {
@@ -153,7 +180,17 @@ async fn run(cmd: Cmd, out: Out) -> Result<()> {
             stdin,
             title,
             no_enrich,
-        } => add(&db, out, read_value(value, stdin)?, title, !no_enrich).await,
+            force,
+            bump,
+        } => {
+            let on_duplicate = match (force, bump) {
+                (true, _) => OnDuplicate::Save,
+                (_, true) => OnDuplicate::Bump,
+                _ => OnDuplicate::Report,
+            };
+            let value = read_value(value, stdin)?;
+            add(&db, out, value, title, !no_enrich, on_duplicate).await
+        }
         Cmd::List { status, due } => list(&db, out, status, due),
         Cmd::Show { id } => show(&db, out, id),
         Cmd::Review { id, verdict } => {
@@ -181,6 +218,21 @@ async fn run(cmd: Cmd, out: Out) -> Result<()> {
         }
         Cmd::Edit { id, title, tags } => edit(&db, out, id, title, tags),
         Cmd::Enrich { id } => enrich(&db, out, id).await,
+        Cmd::Dupes {
+            action: Some(DupesCmd::Dismiss { a, b }),
+            ..
+        } => {
+            db.get(a)?;
+            db.get(b)?;
+            db.dismiss_duplicate(a, b)?;
+            out.emit(&json!({ "dismissed": [a, b] }), || {
+                println!("#{a} and #{b} won't be listed as duplicates again")
+            })
+        }
+        Cmd::Dupes {
+            threshold,
+            action: None,
+        } => dupes(&db, out, threshold).await,
         Cmd::Settings { action: None } => show_settings(&db, out).await,
         Cmd::Settings {
             action: Some(SettingsCmd::Set { key, value }),
@@ -216,13 +268,40 @@ async fn add(
     value: String,
     title: Option<String>,
     enrich: bool,
+    on_duplicate: OnDuplicate,
 ) -> Result<()> {
-    let new = ingest::prepare(Input::parse_titled(&value, title)).await?;
-    let id = db.insert(&new)?;
-    out.note(format!("saved #{id} — {}", new.title));
+    let opts = AddOptions {
+        on_duplicate,
+        semantic: enrich,
+    };
+    let added = ingest::add(db, Input::parse_titled(&value, title), opts).await?;
+    let item = match &added {
+        Added::Saved { item } => item.clone(),
+        Added::Bumped { duplicate: d } => {
+            return out.emit(&added, || {
+                println!("already in your vault ({}): #{} {}", d.reason(), d.item.id, d.item.title);
+                println!("  bumped — it's due for review now.");
+            });
+        }
+        Added::Duplicate { duplicate: d, .. } => {
+            out.emit(&added, || {
+                let archived = if d.item.status == "archived" { ", archived" } else { "" };
+                println!(
+                    "already in your vault ({}{archived}): #{} {}",
+                    d.reason(),
+                    d.item.id,
+                    d.item.title
+                );
+                println!("  nothing saved. --bump to bring it back for review, --force to save anyway.");
+            })?;
+            std::process::exit(EXIT_DUPLICATE);
+        }
+    };
+    let id = item.id;
+    out.note(format!("saved #{id} — {}", item.title));
 
     if enrich {
-        let text = new.content.as_deref().unwrap_or_default();
+        let text = item.content.as_deref().unwrap_or_default();
         let enricher = Enricher::new(&Settings::effective(db)?);
         match enrich_one(db, &enricher, id, text).await? {
             Some(e) => out.note(describe_enrichment("  ", &e)),
@@ -233,7 +312,7 @@ async fn add(
     }
 
     let item = db.get(id)?;
-    out.emit(&item, || {})
+    out.emit(&Added::Saved { item }, || {})
 }
 
 /// The one enrichment path: ask Ollama, store whatever came back.
@@ -268,11 +347,14 @@ async fn enrich(db: &Db, out: Out, id: Option<i64>) -> Result<()> {
         Some(id) => vec![db.get(id)?],
         None => db.unenriched_items()?,
     };
+    let enricher = Enricher::new(&Settings::effective(db)?);
+    if id.is_none() {
+        backfill(db, out, &enricher).await?;
+    }
     if targets.is_empty() {
         out.note("nothing to enrich — every active item is already enriched.");
         return out.emit(&Vec::<Value>::new(), || {});
     }
-    let enricher = Enricher::new(&Settings::effective(db)?);
     let mut results = Vec::new();
     for item in targets {
         let Some(text) = item.content.as_deref() else {
@@ -293,6 +375,52 @@ async fn enrich(db: &Db, out: Out, id: Option<i64>) -> Result<()> {
         }
     }
     out.emit(&results, || {})
+}
+
+/// Embed items that were enriched before an embedding model was installed.
+async fn backfill(db: &Db, out: Out, enricher: &Enricher) -> Result<()> {
+    let missing = db.items_missing_embedding()?.len();
+    if missing == 0 {
+        return Ok(());
+    }
+    out.note(format!("embedding {missing} item(s) for duplicate detection…"));
+    let done = dedupe::backfill_embeddings(db, enricher, |_, _| {}).await?;
+    if done < missing {
+        out.note(format!(
+            "  embedded {done} of {missing} — is Ollama running with an embedding model? (ollama pull nomic-embed-text)"
+        ));
+    }
+    Ok(())
+}
+
+async fn dupes(db: &Db, out: Out, threshold: Option<f64>) -> Result<()> {
+    let settings = Settings::effective(db)?;
+    let threshold = threshold.unwrap_or(settings.dedupe_threshold);
+    if !(0.5..=1.0).contains(&threshold) {
+        bail!("--threshold must be between 0.5 and 1.0");
+    }
+    backfill(db, out, &Enricher::new(&settings)).await?;
+    let pairs = dedupe::pairs(db, threshold)?;
+    out.emit(&pairs, || {
+        if pairs.is_empty() {
+            println!("no duplicates at {:.0}% similarity or above.", threshold * 100.0);
+        }
+        for p in &pairs {
+            let why = match p.kind {
+                MatchKind::Url => "same URL".to_string(),
+                MatchKind::Similar => format!("{:.0}% similar", p.similarity * 100.0),
+            };
+            println!("{why}");
+            for item in [&p.a, &p.b] {
+                let x = if item.status == "archived" { " (archived)" } else { "" };
+                println!("  #{:<4} {}{x}", item.id, item.title);
+            }
+        }
+        if !pairs.is_empty() {
+            println!("
+`roost drop <id>` archives one; `roost dupes dismiss <a> <b>` if they're not duplicates.");
+        }
+    })
 }
 
 // ---------------------------------------------------------------- read
@@ -520,6 +648,9 @@ fn set_setting(db: &Db, out: Out, key: &str, value: &str) -> Result<()> {
         anyhow!("unknown setting '{key}' (known: {})", known.join(", "))
     })?;
     let parsed = match current {
+        Value::Number(n) if n.is_f64() => json!(value
+            .parse::<f64>()
+            .with_context(|| format!("{key} must be a number"))?),
         Value::Number(_) => json!(value
             .parse::<usize>()
             .with_context(|| format!("{key} must be a whole number"))?),

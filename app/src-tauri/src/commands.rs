@@ -1,12 +1,14 @@
 //! Every command the frontend can invoke. Keep in sync with app/src/api.ts.
 
 use crate::{hotkey, pipeline, tray, AppState};
+use roost_core::dedupe::{self, Duplicate, Pair};
 use roost_core::enrich::{Enricher, ModelReport};
+use roost_core::ingest::{Added, Input, OnDuplicate};
 use roost_core::scheduler::{self, Outcome};
 use roost_core::settings::{self, Settings};
 use roost_core::Item;
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 
 type CmdResult<T> = Result<T, String>;
@@ -50,11 +52,49 @@ pub fn review_item(
     Ok(())
 }
 
+/// Capture a URL or text. `on_duplicate` defaults to `report`, which saves
+/// nothing and returns the match so the UI can ask.
 #[tauri::command]
-pub async fn add_item(app: AppHandle, value: String, title: Option<String>) -> CmdResult<Item> {
-    pipeline::add(&app, &value, title)
+pub async fn add_item(
+    app: AppHandle,
+    value: String,
+    title: Option<String>,
+    on_duplicate: Option<OnDuplicate>,
+) -> CmdResult<Added> {
+    pipeline::add(&app, &value, title, on_duplicate.unwrap_or_default())
         .await
         .map_err(|e| format!("{e:#}"))
+}
+
+/// An existing item with the same URL as `value` (if it's a URL). Instant —
+/// no fetch — so the add box can warn while you type.
+#[tauri::command]
+pub fn check_url(state: State<AppState>, value: String) -> CmdResult<Option<Duplicate>> {
+    match Input::parse(&value) {
+        Input::Url { url, .. } => state.with_db(|db| dedupe::find_by_url(db, &url)),
+        Input::Text { .. } => Ok(None),
+    }
+}
+
+/// Bring an item back: active and due now.
+#[tauri::command]
+pub fn bump_item(app: AppHandle, id: i64) -> CmdResult<Item> {
+    pipeline::bump(&app, id).map_err(|e| format!("{e:#}"))
+}
+
+/// Likely duplicates in the vault, embedding anything not yet embedded first.
+#[tauri::command]
+pub async fn find_duplicates(app: AppHandle) -> CmdResult<Vec<Pair>> {
+    pipeline::backfill_embeddings(&app)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let state = app.state::<AppState>();
+    state.with_db(|db| dedupe::pairs(db, Settings::effective(db)?.dedupe_threshold))
+}
+
+#[tauri::command]
+pub fn dismiss_duplicate(state: State<AppState>, a: i64, b: i64) -> CmdResult<()> {
+    state.with_db(|db| db.dismiss_duplicate(a, b))
 }
 
 #[tauri::command]

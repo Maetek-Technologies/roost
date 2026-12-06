@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Item } from "../api";
+import DuplicatesPanel from "../components/vault/DuplicatesPanel";
 import VaultDetail from "../components/vault/VaultDetail";
 import VaultList from "../components/vault/VaultList";
 import VaultToolbar from "../components/vault/VaultToolbar";
@@ -18,6 +19,7 @@ export default function Vault({ items, refresh, onError }: VaultProps) {
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<VaultFilters>(DEFAULT_FILTERS);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [showDupes, setShowDupes] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const shown = useMemo(() => filterItems(items, query, filters), [items, query, filters]);
@@ -29,10 +31,16 @@ export default function Vault({ items, refresh, onError }: VaultProps) {
     if (selectedId != null && !selected) setSelectedId(null);
   }, [selectedId, selected]);
 
-  useVaultKeys({ shown, selectedId, setSelectedId, query, setQuery, searchRef });
+  // Picking an item closes the duplicates panel so the detail shows.
+  const select = (id: number | null) => {
+    setShowDupes(false);
+    setSelectedId(id);
+  };
+
+  useVaultKeys({ shown, selectedId, setSelectedId: select, query, setQuery, searchRef });
 
   return (
-    <div className={`vault ${selected ? "has-selection" : ""}`}>
+    <div className={`vault ${selected || showDupes ? "has-selection" : ""}`}>
       <section className="vault-master">
         <VaultToolbar
           query={query}
@@ -42,6 +50,8 @@ export default function Vault({ items, refresh, onError }: VaultProps) {
           shown={shown.length}
           total={items.length}
           searchRef={searchRef}
+          dupesOpen={showDupes}
+          onDuplicates={() => setShowDupes(!showDupes)}
         />
         {items.length === 0 ? (
           <div className="empty">
@@ -65,14 +75,21 @@ export default function Vault({ items, refresh, onError }: VaultProps) {
           <VaultList
             items={shown}
             selectedId={selectedId}
-            onSelect={setSelectedId}
+            onSelect={select}
             onTag={(tag) => setFilters({ ...filters, tag })}
           />
         )}
       </section>
 
       <section className="vault-pane">
-        {selected ? (
+        {showDupes ? (
+          <DuplicatesPanel
+            refresh={refresh}
+            onError={onError}
+            onClose={() => setShowDupes(false)}
+            onOpen={select}
+          />
+        ) : selected ? (
           <VaultDetail
             key={selected.id}
             item={selected}

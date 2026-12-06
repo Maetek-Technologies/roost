@@ -11,12 +11,141 @@
 //! ingest::store_enrichment(&db, id, e.as_ref())?;   // db
 //! ```
 //!
-//! Dedupe (phase 3) slots in between `prepare` and `insert`.
+//! [`add`] runs the capture half (dedupe check, fetch, insert) for any
+//! [`Vault`]; callers enrich afterwards, inline (CLI) or in the background
+//! (app).
 
 use crate::capture;
-use crate::db::{Db, NewItem};
-use crate::enrich::Enrichment;
+use crate::db::{Db, Item, NewItem};
+use crate::dedupe::{self, Duplicate, MatchKind};
+use crate::enrich::{Enricher, Enrichment};
+use crate::settings::Settings;
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+/// Short, synchronous access to the vault. The CLI owns a [`Db`]; the app
+/// locks a mutex per call. [`add`] never holds access across an `await`.
+pub trait Vault {
+    fn with<T>(&self, f: impl FnOnce(&Db) -> Result<T>) -> Result<T>;
+}
+
+impl Vault for Db {
+    fn with<T>(&self, f: impl FnOnce(&Db) -> Result<T>) -> Result<T> {
+        f(self)
+    }
+}
+
+/// What to do when a capture matches something already saved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnDuplicate {
+    /// Don't save; report the match so the caller can ask.
+    #[default]
+    Report,
+    /// Don't save; bring the existing item back (active, due now).
+    Bump,
+    /// Skip the check and save regardless.
+    Save,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AddOptions {
+    pub on_duplicate: OnDuplicate,
+    /// Also check embedding similarity (needs Ollama). URLs are always
+    /// checked unless `on_duplicate` is `Save`.
+    pub semantic: bool,
+}
+
+/// A capture that was prepared but not saved because it matched something.
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub new: NewItem,
+    pub embedding: Option<Vec<f32>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Added {
+    Saved { item: Item },
+    /// Not saved; the existing item was bumped.
+    Bumped { duplicate: Duplicate },
+    /// Not saved (`OnDuplicate::Report`). `pending` is the prepared item
+    /// for similarity matches (URL matches stop before fetching).
+    Duplicate {
+        duplicate: Duplicate,
+        #[serde(skip)]
+        pending: Option<Pending>,
+    },
+}
+
+/// Capture `input`: check for duplicates, fetch, insert. Doesn't enrich,
+/// but stores the embedding computed for the similarity check.
+pub async fn add(vault: &impl Vault, input: Input, opts: AddOptions) -> Result<Added> {
+    let check = opts.on_duplicate != OnDuplicate::Save;
+    if check {
+        if let Input::Url { url, .. } = &input {
+            if let Some(d) = vault.with(|db| dedupe::find_by_url(db, url))? {
+                return resolve(vault, d, None, opts.on_duplicate);
+            }
+        }
+    }
+    let new = prepare(input).await?;
+    let mut embedding = None;
+    if check && opts.semantic {
+        let settings = vault.with(Settings::effective)?;
+        if let Some(text) = new.content.as_deref() {
+            embedding = Enricher::new(&settings).embed(text).await;
+        }
+        if let Some(e) = &embedding {
+            let found = vault.with(|db| dedupe::find_similar(db, e, settings.dedupe_threshold))?;
+            if let Some(d) = found {
+                return resolve(vault, d, Some(Pending { new, embedding }), opts.on_duplicate);
+            }
+        }
+    }
+    let item = save_pending(vault, Pending { new, embedding })?;
+    Ok(Added::Saved { item })
+}
+
+/// Save a capture that [`add`] held back as a duplicate.
+pub fn save_pending(vault: &impl Vault, pending: Pending) -> Result<Item> {
+    vault.with(|db| {
+        let id = db.insert(&pending.new)?;
+        if let Some(e) = &pending.embedding {
+            db.set_embedding(id, e)?;
+        }
+        db.get(id)
+    })
+}
+
+fn resolve(
+    vault: &impl Vault,
+    mut duplicate: Duplicate,
+    pending: Option<Pending>,
+    on_duplicate: OnDuplicate,
+) -> Result<Added> {
+    if on_duplicate == OnDuplicate::Bump {
+        let id = duplicate.item.id;
+        let fresh = vault.with(|db| {
+            db.bump(id)?;
+            db.get(id)
+        })?;
+        duplicate.item.status = fresh.status;
+        duplicate.item.due_at = fresh.due_at;
+        return Ok(Added::Bumped { duplicate });
+    }
+    Ok(Added::Duplicate { duplicate, pending })
+}
+
+impl Duplicate {
+    /// "same URL" / "93% similar", for messages.
+    pub fn reason(&self) -> String {
+        match self.kind {
+            MatchKind::Url => "same URL".into(),
+            MatchKind::Similar => format!("{:.0}% similar", self.similarity * 100.0),
+        }
+    }
+}
 
 /// Something to capture. `title`, when given, wins over the page title or
 /// the text's first line.
@@ -175,5 +304,49 @@ mod tests {
         };
         assert!(store_enrichment(&db, id, Some(&e)).unwrap());
         assert_eq!(db.get(id).unwrap().tags, vec!["x"]);
+    }
+
+    #[tokio::test]
+    async fn add_reports_or_bumps_url_duplicates_without_fetching() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db
+            .insert(&NewItem {
+                kind: "url".into(),
+                title: "Doc".into(),
+                // .invalid never resolves: a fetch here would fail the test.
+                url: Some("https://docs.invalid/page".into()),
+                content: Some("c".into()),
+            })
+            .unwrap();
+        db.archive(id).unwrap();
+        let input = || Input::parse("https://www.docs.invalid/page/?utm_source=x");
+        let opts = |on_duplicate| AddOptions { on_duplicate, semantic: true };
+
+        match add(&db, input(), opts(OnDuplicate::Report)).await.unwrap() {
+            Added::Duplicate { duplicate, pending } => {
+                assert_eq!((duplicate.item.id, duplicate.reason().as_str()), (id, "same URL"));
+                assert!(pending.is_none());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(db.get(id).unwrap().status, "archived");
+
+        match add(&db, input(), opts(OnDuplicate::Bump)).await.unwrap() {
+            Added::Bumped { duplicate } => assert_eq!(duplicate.item.status, "active"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(db.due_count().unwrap(), 1);
+        // `Save` skips the check, so it tries (and here fails) to fetch.
+        assert!(add(&db, input(), opts(OnDuplicate::Save)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn add_saves_text_and_serializes_with_status() {
+        let db = Db::open_in_memory().unwrap();
+        let opts = AddOptions { on_duplicate: OnDuplicate::Report, semantic: false };
+        let added = add(&db, Input::parse("a note"), opts).await.unwrap();
+        let json = serde_json::to_value(&added).unwrap();
+        assert_eq!(json["status"], "saved");
+        assert_eq!(json["item"]["title"], "a note");
     }
 }

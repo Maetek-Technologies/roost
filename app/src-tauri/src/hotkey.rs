@@ -1,6 +1,8 @@
 //! The global capture hotkey: press it anywhere and the clipboard is saved.
 
 use crate::pipeline;
+use roost_core::dedupe::MatchKind;
+use roost_core::ingest::{Added, OnDuplicate};
 use tauri::AppHandle;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -44,8 +46,8 @@ fn capture_clipboard(app: AppHandle) {
         let message = if text.trim().is_empty() {
             "Clipboard is empty — nothing saved.".to_string()
         } else {
-            match pipeline::add(&app, &text, None).await {
-                Ok(item) => format!("Saved: {}", item.title),
+            match capture(&app, &text).await {
+                Ok(m) => m,
                 Err(e) => format!("Couldn't save: {e:#}"),
             }
         };
@@ -56,4 +58,32 @@ fn capture_clipboard(app: AppHandle) {
             .body(message)
             .show();
     });
+}
+
+/// There's no one to ask from a hotkey, so: a URL you already have is
+/// bumped back into review; merely similar content is saved anyway (losing
+/// the clipboard would be worse than a duplicate), with a heads-up.
+async fn capture(app: &AppHandle, text: &str) -> anyhow::Result<String> {
+    Ok(match pipeline::add(app, text, None, OnDuplicate::Report).await? {
+        Added::Saved { item } => format!("Saved: {}", item.title),
+        Added::Bumped { duplicate } => format!("Already saved: {}", duplicate.item.title),
+        Added::Duplicate { duplicate, pending } => match (duplicate.kind, pending) {
+            (MatchKind::Similar, Some(p)) => {
+                let item = pipeline::save_pending(app, p)?;
+                format!(
+                    "Saved: {} ({} to “{}”)",
+                    item.title,
+                    duplicate.reason(),
+                    duplicate.item.title
+                )
+            }
+            _ => {
+                pipeline::bump(app, duplicate.item.id)?;
+                format!(
+                    "Already saved: {} — it's back in today's review.",
+                    duplicate.item.title
+                )
+            }
+        },
+    })
 }

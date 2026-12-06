@@ -52,10 +52,11 @@
 - [x] Global hotkey (default ⌃⌥R) → save clipboard
 
 ### Phase 3 — Dedupe
-- [ ] Normalized-URL exact dedupe
-- [ ] Embedding similarity at ingest ("already have #12 — bump it?")
-- [ ] Backfill embeddings (app action + `roost dedupe`)
-- [ ] Requires `ollama pull nomic-embed-text`
+- [x] Normalized-URL exact dedupe (scheme, `www.`, fragment, tracking params, trailing slash)
+- [x] Embedding similarity at ingest ("already have #12 — review it again?"); default threshold 0.85
+- [x] Backfill embeddings (automatic at app start, `roost enrich`, `roost dupes`)
+- [x] Duplicates panel in the Vault tab + `roost dupes` / `roost dupes dismiss`
+- [x] Requires `ollama pull nomic-embed-text`
 
 ### Phase 4 — Browser extension
 - [ ] MV3 (Chrome/Edge): toolbar button + context menu; sends URL/title/selection

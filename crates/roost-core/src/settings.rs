@@ -25,6 +25,10 @@ pub struct Settings {
     /// Global shortcut that saves the clipboard, e.g. "Control+Alt+R".
     /// Empty disables it.
     pub hotkey: String,
+    /// Cosine similarity (0–1) at which a new capture counts as a duplicate
+    /// of something already saved. Related docs score ~0.6–0.75 with
+    /// nomic-embed-text; copies of the same page score 0.85+.
+    pub dedupe_threshold: f64,
 }
 
 impl Default for Settings {
@@ -37,6 +41,7 @@ impl Default for Settings {
             notify_enabled: true,
             notify_time: "09:00".into(),
             hotkey: "Control+Alt+R".into(),
+            dedupe_threshold: 0.85,
         }
     }
 }
@@ -90,6 +95,9 @@ impl Settings {
         }
         if self.notify_at().is_none() {
             bail!("notify_time must be HH:MM (24-hour), e.g. 09:00");
+        }
+        if !(0.5..=1.0).contains(&self.dedupe_threshold) {
+            bail!("dedupe_threshold must be between 0.5 and 1.0");
         }
         Ok(())
     }
@@ -145,6 +153,8 @@ mod tests {
             Settings { chat_model: " ".into(), ..ok.clone() },
             Settings { notify_time: "9am".into(), ..ok.clone() },
             Settings { notify_time: "25:00".into(), ..ok.clone() },
+            Settings { dedupe_threshold: 0.2, ..ok.clone() },
+            Settings { dedupe_threshold: 1.5, ..ok.clone() },
         ] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }

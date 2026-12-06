@@ -46,6 +46,24 @@ Every CLI command accepts `--json`. Errors go to stderr (as `{"error": ...}`
 with `--json`) with a nonzero exit. `add --no-enrich` skips Ollama for fast
 bulk loading; `roost enrich` catches up later.
 
+### Duplicates
+
+Before saving, roost checks for the same URL (ignoring `www.`, `#fragments`,
+tracking parameters and trailing slashes) and, with an embedding model
+installed, for content at least `dedupe_threshold` similar. On a match
+nothing is saved and you choose:
+
+- **App:** "Review it again" (makes the existing item due now), "Save anyway", or cancel.
+- **Hotkey:** a URL you already have is put back into today's review; similar
+  content is saved anyway, and the notification names the item it resembles.
+- **CLI:** `roost add` exits with code **3** and prints
+  `{"status": "duplicate", "duplicate": {...}}` with `--json`. Use `--bump` to
+  put the existing item back into review, or `--force` to save anyway. A
+  successful add prints `{"status": "saved", "item": {...}}`.
+
+`roost dupes` (or Vault → Duplicates) lists duplicate pairs already in the
+vault. `roost dupes dismiss <a> <b>` marks a pair as not duplicates.
+
 The vault lives at `~/.roost/roost.db` (override with `$ROOST_DB`).
 
 ## Config
@@ -62,6 +80,7 @@ Settings are stored in the vault, so the app and CLI share them
 | `notify_enabled` | — | `true` (daily "N due" notification) |
 | `notify_time` | — | `09:00` (local, 24h) |
 | `hotkey` | — | `Control+Alt+R` (empty disables it) |
+| `dedupe_threshold` | — | `0.85` (0.5–1.0; related docs score ~0.6–0.75) |
 
 Enrichment is best-effort: if Ollama isn't running, items still save. If a
 configured model isn't installed, roost uses the closest installed one;
@@ -78,7 +97,7 @@ See [docs/PLAN.md](docs/PLAN.md) for the build plan.
 - [x] Global capture hotkey (saves the clipboard)
 - [x] In-app add, vault browser, settings screen
 - [ ] Outline capture (pull items via the Outline API)
-- [ ] Dedupe at capture time via embedding similarity (helper exists)
+- [x] Dedupe at capture time (same URL or embedding similarity)
 - [ ] Proper app icons (`npm run tauri icon <png>`)
 
 ## Verbs

@@ -33,6 +33,8 @@ export type Settings = {
   notify_enabled: boolean;
   notify_time: string;
   hotkey: string;
+  /** Cosine similarity (0.5–1) at which a capture counts as a duplicate. */
+  dedupe_threshold: number;
 };
 
 export type SettingsReport = {
@@ -55,13 +57,49 @@ export const getItem = (id: number) => invoke<Item>("get_item", { id });
 export const reviewItem = (id: number, outcome: Verdict) =>
   invoke<void>("review_item", { id, outcome });
 
+export type MatchKind = "url" | "similar";
+
+/** An existing item that a capture duplicates (content is a preview). */
+export type Duplicate = { item: Item; kind: MatchKind; similarity: number };
+
+/** Two items already in the vault that look like duplicates; a is older. */
+export type DuplicatePair = { a: Item; b: Item; kind: MatchKind; similarity: number };
+
 /**
- * Save a URL or text. Resolves once the item is saved (URLs are fetched
- * first); AI enrichment continues in the background and fires
- * `item-enriched` when done.
+ * report: save nothing and return the match (default) · bump: bring the
+ * existing item back for review instead · save: skip the check.
  */
-export const addItem = (value: string, title?: string) =>
-  invoke<Item>("add_item", { value, title: title ?? null });
+export type OnDuplicate = "report" | "bump" | "save";
+
+export type AddResult =
+  | { status: "saved"; item: Item }
+  | { status: "bumped"; duplicate: Duplicate }
+  | { status: "duplicate"; duplicate: Duplicate };
+
+/**
+ * Save a URL or text, checking for duplicates (same URL, or similar
+ * content). Resolves once saved (URLs are fetched first); AI enrichment
+ * continues in the background and fires `item-enriched` when done.
+ */
+export const addItem = (value: string, title?: string, onDuplicate: OnDuplicate = "report") =>
+  invoke<AddResult>("add_item", { value, title: title ?? null, onDuplicate });
+
+/** An existing item with the same URL as `value`, if it's a URL (instant, no fetch). */
+export const checkUrl = (value: string) => invoke<Duplicate | null>("check_url", { value });
+
+/** Make an item active and due now. */
+export const bumpItem = (id: number) => invoke<Item>("bump_item", { id });
+
+/** Likely duplicates in the vault (embeds un-embedded items first, so it can take a moment). */
+export const findDuplicates = () => invoke<DuplicatePair[]>("find_duplicates");
+
+/** Stop listing two items as duplicates. */
+export const dismissDuplicate = (a: number, b: number) =>
+  invoke<void>("dismiss_duplicate", { a, b });
+
+/** "same URL" / "93% similar". */
+export const matchReason = (d: { kind: MatchKind; similarity: number }) =>
+  d.kind === "url" ? "same URL" : `${Math.round(d.similarity * 100)}% similar`;
 
 export const updateItem = (id: number, title: string, tags: string[]) =>
   invoke<Item>("update_item", { id, title, tags });

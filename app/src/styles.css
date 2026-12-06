@@ -466,3 +466,37 @@ label.check {
   gap: 14px;
   padding-top: 4px;
 }
+
+.addbox-dupe {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--card);
+  border: 1px solid var(--amber);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.addbox-dupe-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.addbox .addbox-dupe button:not(.primary):not(.link) {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--line);
+  font-weight: 400;
+}
+
+.addbox .addbox-dupe button.link {
+  background: none;
+  color: var(--amber);
+  padding: 0;
+  font-weight: 400;
+}

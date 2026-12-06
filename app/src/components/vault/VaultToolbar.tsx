@@ -9,6 +9,8 @@ type Props = {
   shown: number;
   total: number;
   searchRef: RefObject<HTMLInputElement>;
+  dupesOpen: boolean;
+  onDuplicates: () => void;
 };
 
 /** Search box, status/due/unenriched filters, active tag chip, and count. */
@@ -20,6 +22,8 @@ export default function VaultToolbar({
   shown,
   total,
   searchRef,
+  dupesOpen,
+  onDuplicates,
 }: Props) {
   const set = (patch: Partial<VaultFilters>) => onFilters({ ...filters, ...patch });
 
@@ -57,6 +61,9 @@ export default function VaultToolbar({
             #{filters.tag} <span aria-hidden>×</span>
           </button>
         )}
+        <Toggle on={dupesOpen} onClick={onDuplicates}>
+          Duplicates
+        </Toggle>
         <span className="muted small vault-count">
           {shown} of {total}
         </span>

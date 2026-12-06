@@ -142,8 +142,8 @@ export default function Settings({ onError }: SettingsProps) {
           label="Embedding model"
           hint={
             models && embedModels.length === 0
-              ? "No embedding model installed — dedupe needs one: ollama pull nomic-embed-text"
-              : "Used to spot duplicates."
+              ? "No embedding model installed — duplicate detection needs one: ollama pull nomic-embed-text"
+              : "Used to spot duplicates. If you switch models, existing items keep their old embeddings and won't be compared."
           }
           override={override("embed_model")}
           effective={report.effective.embed_model}
@@ -152,6 +152,24 @@ export default function Settings({ onError }: SettingsProps) {
           {embedModels.length > 0 && (
             <ResolvedNote wanted={draft.embed_model} used={models?.embed} models={models} kind="embeddings" />
           )}
+        </Field>
+
+        <Field
+          label="Duplicate threshold"
+          hint="How similar a new capture must be to something you already have before roost asks about it. Related pages usually score 60–75%, copies of the same page 85% or more. Same-URL matches are always caught."
+        >
+          <div className="row">
+            <input
+              type="range"
+              min={50}
+              max={100}
+              step={1}
+              value={Math.round(draft.dedupe_threshold * 100)}
+              onChange={(e) => set("dedupe_threshold", Number(e.target.value) / 100)}
+              style={{ width: 200, padding: 0 }}
+            />
+            <span className="small">{Math.round(draft.dedupe_threshold * 100)}% similar</span>
+          </div>
         </Field>
 
         <Field label="Summarize text longer than" hint="Shorter snippets are tagged but not summarized — they speak for themselves.">
