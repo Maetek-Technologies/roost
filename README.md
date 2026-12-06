@@ -136,3 +136,7 @@ Review verdicts map to SM-2 quality scores:
 - **hard** (q=3) — interval shortens, ease drops
 - **snooze** — reappears tomorrow
 - **dead** — archived, summary kept
+
+## License
+
+Apache-2.0, see [LICENSE](LICENSE).

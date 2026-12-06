@@ -11,7 +11,7 @@
   Secrets (Outline token) go in the macOS Keychain.
 - **Extension ↔ app transport:** localhost HTTP on `127.0.0.1`, with a pairing token.
 - **Capture:** global hotkey saves the clipboard. No clipboard watching.
-- **Outline:** self-hosted at a self-hosted instance, import everything.
+- **Outline:** a self-hosted instance; import everything.
   Needs native (system) TLS roots for the likely local CA.
 
 ## Architecture
