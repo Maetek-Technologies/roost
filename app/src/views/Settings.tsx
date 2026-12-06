@@ -1,0 +1,334 @@
+import { useEffect, useState } from "react";
+import {
+  getSettings,
+  modelReport,
+  type ModelReport,
+  saveSettings,
+  setLoginItem,
+  type Settings as SettingsT,
+  type SettingsReport,
+} from "../api";
+
+export type SettingsProps = {
+  onError: (e: string) => void;
+};
+
+const isEmbedder = (m: string) => m.toLowerCase().includes("embed");
+
+export default function Settings({ onError }: SettingsProps) {
+  const [report, setReport] = useState<SettingsReport | null>(null);
+  const [draft, setDraft] = useState<SettingsT | null>(null);
+  // undefined = checking, null = Ollama unreachable
+  const [models, setModels] = useState<ModelReport | null | undefined>(undefined);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  const load = async () => {
+    try {
+      const r = await getSettings();
+      setReport(r);
+      setDraft(r.stored);
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+
+  const checkModels = async (s?: SettingsT) => {
+    setModels(undefined);
+    try {
+      setModels(
+        await modelReport(
+          s ? { host: s.ollama_host, chatModel: s.chat_model, embedModel: s.embed_model } : {},
+        ),
+      );
+    } catch (e) {
+      onError(String(e));
+      setModels(null);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  // Re-resolve whenever the model choices change, so the "actually using"
+  // note always reflects the form (host changes wait for "Check").
+  useEffect(() => {
+    if (draft) checkModels(draft);
+  }, [draft?.chat_model, draft?.embed_model]);
+
+  if (!report || !draft) return <p className="muted">Loading settings…</p>;
+
+  const dirty = JSON.stringify(draft) !== JSON.stringify(report.stored);
+  const set = <K extends keyof SettingsT>(key: K, value: SettingsT[K]) => {
+    setDraft({ ...draft, [key]: value });
+    setSaved(false);
+  };
+  const override = (field: keyof SettingsT) =>
+    report.env_overrides.find((o) => o.field === field);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const r = await saveSettings(draft);
+      setReport(r);
+      setDraft(r.stored);
+      setSaved(true);
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleLogin = async (enabled: boolean) => {
+    try {
+      await setLoginItem(enabled);
+      setReport({ ...report, login_item: enabled });
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+
+  const chatModels = models?.installed.filter((m) => !isEmbedder(m)) ?? [];
+  const embedModels = models?.installed.filter(isEmbedder) ?? [];
+
+  return (
+    <div className="settings">
+      <section>
+        <h3>Capture</h3>
+        <Field
+          label="Capture hotkey"
+          hint="Press it anywhere to save what's on the clipboard. Click the box and press a key combination; clear it to turn the hotkey off."
+        >
+          <div className="row">
+            <HotkeyInput value={draft.hotkey} onChange={(v) => set("hotkey", v)} />
+            {draft.hotkey && (
+              <button className="link" onClick={() => set("hotkey", "")}>
+                Clear
+              </button>
+            )}
+          </div>
+        </Field>
+      </section>
+
+      <section>
+        <h3>AI enrichment (Ollama)</h3>
+        <Field label="Ollama host" override={override("ollama_host")} effective={report.effective.ollama_host}>
+          <div className="row">
+            <input
+              value={draft.ollama_host}
+              onChange={(e) => set("ollama_host", e.target.value)}
+              spellCheck={false}
+            />
+            <button className="link" onClick={() => checkModels(draft)}>
+              Check
+            </button>
+          </div>
+          <ModelStatus models={models} />
+        </Field>
+
+        <Field
+          label="Summary & tag model"
+          hint="If this model isn't installed, roost uses the closest installed one."
+          override={override("chat_model")}
+          effective={report.effective.chat_model}
+        >
+          <ModelPicker value={draft.chat_model} options={chatModels} onChange={(v) => set("chat_model", v)} />
+          <ResolvedNote wanted={draft.chat_model} used={models?.chat} models={models} kind="summaries" />
+        </Field>
+
+        <Field
+          label="Embedding model"
+          hint={
+            models && embedModels.length === 0
+              ? "No embedding model installed — dedupe needs one: ollama pull nomic-embed-text"
+              : "Used to spot duplicates."
+          }
+          override={override("embed_model")}
+          effective={report.effective.embed_model}
+        >
+          <ModelPicker value={draft.embed_model} options={embedModels} onChange={(v) => set("embed_model", v)} />
+          {embedModels.length > 0 && (
+            <ResolvedNote wanted={draft.embed_model} used={models?.embed} models={models} kind="embeddings" />
+          )}
+        </Field>
+
+        <Field label="Summarize text longer than" hint="Shorter snippets are tagged but not summarized — they speak for themselves.">
+          <div className="row">
+            <input
+              type="number"
+              min={0}
+              step={20}
+              value={draft.min_summary_chars}
+              onChange={(e) => set("min_summary_chars", Math.max(0, Number(e.target.value) || 0))}
+              style={{ width: 100 }}
+            />
+            <span className="muted small">characters</span>
+          </div>
+        </Field>
+      </section>
+
+      <section>
+        <h3>Reminders</h3>
+        <Field label="Daily notification" hint="Once a day, when something is due.">
+          <div className="row">
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={draft.notify_enabled}
+                onChange={(e) => set("notify_enabled", e.target.checked)}
+              />
+              Notify at
+            </label>
+            <input
+              type="time"
+              value={draft.notify_time}
+              disabled={!draft.notify_enabled}
+              onChange={(e) => set("notify_time", e.target.value)}
+            />
+          </div>
+        </Field>
+        <Field label="Launch at login" hint="Starts quietly in the menu bar. Applies immediately.">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={report.login_item}
+              onChange={(e) => toggleLogin(e.target.checked)}
+            />
+            Open roost when I log in
+          </label>
+        </Field>
+      </section>
+
+      <div className="settings-actions">
+        <button className="primary" disabled={!dirty || saving} onClick={save}>
+          {saving ? "Saving…" : "Save settings"}
+        </button>
+        {dirty && (
+          <button className="link" onClick={() => setDraft(report.stored)}>
+            Discard changes
+          </button>
+        )}
+        {saved && !dirty && <span className="muted small">Saved.</span>}
+      </div>
+    </div>
+  );
+}
+
+function Field({
+  label,
+  hint,
+  override,
+  effective,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  override?: { var: string };
+  effective?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="field">
+      <label>{label}</label>
+      {children}
+      {override && (
+        <p className="small override">
+          ${override.var} is set, so roost is using <code>{effective}</code> until it's unset.
+        </p>
+      )}
+      {hint && <p className="muted small">{hint}</p>}
+    </div>
+  );
+}
+
+function ModelStatus({ models }: { models: ModelReport | null | undefined }) {
+  if (models === undefined) return <p className="muted small">Checking Ollama…</p>;
+  if (models === null)
+    return <p className="small override">Ollama isn't reachable at this host. Items still save; enrichment waits.</p>;
+  const n = models.installed.length;
+  return (
+    <p className="muted small">
+      Connected — {n} model{n === 1 ? "" : "s"} installed.
+    </p>
+  );
+}
+
+/** Says which model roost will really use when it differs from the setting. */
+function ResolvedNote({
+  wanted,
+  used,
+  models,
+  kind,
+}: {
+  wanted: string;
+  used: string | null | undefined;
+  models: ModelReport | null | undefined;
+  kind: string;
+}) {
+  if (!models || used === wanted) return null;
+  if (!used) return <p className="small override">No installed model can do {kind}.</p>;
+  return (
+    <p className="small override">
+      “{wanted}” isn't installed — roost is using <code>{used}</code> for {kind}.
+    </p>
+  );
+}
+
+/** A select of installed models, keeping the current value even if it isn't installed. */
+function ModelPicker({
+  value,
+  options,
+  onChange,
+}: {
+  value: string;
+  options: string[];
+  onChange: (v: string) => void;
+}) {
+  const all = options.includes(value) ? options : [value, ...options];
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)}>
+      {all.map((m) => (
+        <option key={m} value={m}>
+          {m}
+          {!options.includes(m) ? " (not installed)" : ""}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+const MODIFIER_CODES = new Set([
+  "MetaLeft", "MetaRight", "ControlLeft", "ControlRight",
+  "AltLeft", "AltRight", "ShiftLeft", "ShiftRight",
+]);
+
+/** Records a key combination as the global-shortcut format, e.g. "Command+Shift+S". */
+function HotkeyInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [recording, setRecording] = useState(false);
+  return (
+    <input
+      className="hotkey"
+      readOnly
+      value={recording ? "Press a combination…" : value || "Off"}
+      onFocus={() => setRecording(true)}
+      onBlur={() => setRecording(false)}
+      onKeyDown={(e) => {
+        e.preventDefault();
+        if (e.key === "Escape") return (e.target as HTMLInputElement).blur();
+        if (MODIFIER_CODES.has(e.code)) return;
+        const mods = [
+          e.ctrlKey && "Control",
+          e.altKey && "Alt",
+          e.shiftKey && "Shift",
+          e.metaKey && "Command",
+        ].filter(Boolean);
+        if (mods.length === 0) return; // a bare key would hijack normal typing
+        const key = e.code.replace(/^Key|^Digit/, "");
+        onChange([...mods, key].join("+"));
+        (e.target as HTMLInputElement).blur();
+      }}
+    />
+  );
+}

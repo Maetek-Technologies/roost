@@ -14,8 +14,8 @@ crates/
                 page capture, Ollama enrichment client
   roost-cli/    the `roost` CLI binary
 app/
-  src/          React review UI
-  src-tauri/    Tauri v2 shell (menu-bar app is a v1.1 goal)
+  src/          React UI: review deck, vault browser, settings
+  src-tauri/    Tauri v2 menu-bar shell (tray, hotkey, notifications)
 ```
 
 ## Quickstart
@@ -34,7 +34,13 @@ echo "a note" | cargo run -p roost-cli -- add --stdin --title "Note"
 cargo run -p roost-cli -- --json list --due
 cargo run -p roost-cli -- review 3 useful
 cargo run -p roost-cli -- pop          # interactive review
+cargo run -p roost-cli -- edit 3 --title "Better title" --tags "rust,sqlite"
+cargo run -p roost-cli -- drop 3       # archive; `restore 3` undoes it
+cargo run -p roost-cli -- delete 3 --yes
 ```
+
+In the app, press **⌃⌥R** anywhere to save the clipboard (change it in
+Settings → Capture hotkey).
 
 Every CLI command accepts `--json`. Errors go to stderr (as `{"error": ...}`
 with `--json`) with a nonzero exit. `add --no-enrich` skips Ollama for fast
@@ -55,8 +61,11 @@ Settings are stored in the vault, so the app and CLI share them
 | `min_summary_chars` | — | `280` (shorter text isn't summarized, just tagged) |
 | `notify_enabled` | — | `true` (daily "N due" notification) |
 | `notify_time` | — | `09:00` (local, 24h) |
+| `hotkey` | — | `Control+Alt+R` (empty disables it) |
 
-Enrichment is best-effort: if Ollama isn't running, items still save.
+Enrichment is best-effort: if Ollama isn't running, items still save. If a
+configured model isn't installed, roost uses the closest installed one;
+`roost settings` and the Settings screen show which model is actually in use.
 
 See [docs/PLAN.md](docs/PLAN.md) for the build plan.
 
@@ -66,7 +75,8 @@ See [docs/PLAN.md](docs/PLAN.md) for the build plan.
 - [x] Review window (Tauri)
 - [x] Tray / menu-bar app instead of a window
 - [ ] Browser extension share button
-- [ ] Global hotkey + clipboard watch
+- [x] Global capture hotkey (saves the clipboard)
+- [x] In-app add, vault browser, settings screen
 - [ ] Outline capture (pull items via the Outline API)
 - [ ] Dedupe at capture time via embedding similarity (helper exists)
 - [ ] Proper app icons (`npm run tauri icon <png>`)

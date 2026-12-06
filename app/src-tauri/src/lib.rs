@@ -1,11 +1,13 @@
 mod background;
+mod commands;
+mod hotkey;
+mod pipeline;
 mod tray;
 
-use roost_core::db::{Db, Item};
-use roost_core::scheduler::{self, Outcome};
+use roost_core::{Db, Settings};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 /// Passed by the login item so roost starts quietly in the menu bar.
 const HIDDEN_FLAG: &str = "--hidden";
@@ -29,38 +31,6 @@ impl AppState {
             .map_err(|_| "vault lock poisoned; restart roost".to_string())?;
         f(&db).map_err(|e| format!("{e:#}"))
     }
-}
-
-#[tauri::command]
-fn list_due(state: State<AppState>) -> Result<Vec<Item>, String> {
-    state.with_db(|db| db.due_items())
-}
-
-#[tauri::command]
-fn list_all(state: State<AppState>) -> Result<Vec<Item>, String> {
-    state.with_db(|db| db.all_items())
-}
-
-#[tauri::command]
-fn review_item(
-    app: AppHandle,
-    state: State<AppState>,
-    id: i64,
-    outcome: String,
-) -> Result<(), String> {
-    let outcome =
-        Outcome::parse(&outcome).ok_or_else(|| format!("unknown outcome: {outcome}"))?;
-    state.with_db(|db| {
-        if outcome == Outcome::Dead {
-            return db.archive(id);
-        }
-        let item = db.get(id)?;
-        let sched =
-            scheduler::next_state(item.ease, item.interval_days, item.repetitions, outcome);
-        db.apply_schedule(id, &sched)
-    })?;
-    tray::refresh(&app);
-    Ok(())
 }
 
 /// Bring the review window to the front.
@@ -119,6 +89,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(hotkey::plugin())
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .args([HIDDEN_FLAG])
@@ -135,6 +107,15 @@ pub fn run() {
             });
             tray::create(app.handle())?;
             background::spawn(app.handle().clone());
+
+            // A bad or taken hotkey shouldn't stop roost from starting; the
+            // settings screen reports it when you try to change it.
+            let hotkey = app
+                .state::<AppState>()
+                .with_db(|db| Ok(Settings::effective(db)?.hotkey))?;
+            if let Err(e) = hotkey::apply(app.handle(), &hotkey) {
+                eprintln!("roost: {e}");
+            }
             if !start_hidden {
                 show_main(app.handle());
             }
@@ -153,7 +134,22 @@ pub fn run() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![list_due, list_all, review_item])
+        .invoke_handler(tauri::generate_handler![
+            commands::list_due,
+            commands::list_all,
+            commands::get_item,
+            commands::review_item,
+            commands::add_item,
+            commands::update_item,
+            commands::archive_item,
+            commands::restore_item,
+            commands::delete_item,
+            commands::enrich_item,
+            commands::get_settings,
+            commands::save_settings,
+            commands::set_login_item,
+            commands::model_report,
+        ])
         .build(tauri::generate_context!())
         .expect("error while building roost")
         .run(|_app, event| {

@@ -22,6 +22,9 @@ pub struct Settings {
     pub notify_enabled: bool,
     /// Local time of day for that notification, "HH:MM" (24h).
     pub notify_time: String,
+    /// Global shortcut that saves the clipboard, e.g. "Control+Alt+R".
+    /// Empty disables it.
+    pub hotkey: String,
 }
 
 impl Default for Settings {
@@ -33,6 +36,7 @@ impl Default for Settings {
             min_summary_chars: 280,
             notify_enabled: true,
             notify_time: "09:00".into(),
+            hotkey: "Control+Alt+R".into(),
         }
     }
 }

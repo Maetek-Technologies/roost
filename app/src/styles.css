@@ -272,3 +272,197 @@ h1 {
   overflow-wrap: anywhere;
   margin: 0;
 }
+/* ---- shell: tabs, add box, shared controls ---- */
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin-left: 14px;
+}
+
+.tab {
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 10px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab.active {
+  color: var(--text);
+  border-color: var(--line);
+  background: var(--card);
+}
+
+.badge {
+  background: var(--amber);
+  color: #1a1d23;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 6px;
+  line-height: 16px;
+}
+
+.addbox {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: start;
+}
+
+.addbox textarea,
+.addbox input,
+.field input,
+.field select {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.addbox textarea:focus,
+.addbox input:focus,
+.field input:focus,
+.field select:focus {
+  outline: none;
+  border-color: var(--amber);
+}
+
+.addbox-title {
+  grid-column: 1;
+}
+
+.addbox-last {
+  grid-column: 1 / -1;
+}
+
+button.primary,
+.addbox button {
+  background: var(--amber);
+  color: #1a1d23;
+  border: none;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 16px;
+  cursor: pointer;
+}
+
+button.primary:disabled,
+.addbox button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+button.link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--amber);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+button.link:disabled {
+  color: var(--muted);
+  text-decoration: none;
+  cursor: default;
+}
+
+.error {
+  cursor: pointer;
+}
+
+/* ---- settings ---- */
+
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  max-width: 620px;
+}
+
+.settings section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings h3 {
+  margin: 0;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field > label {
+  font-size: 13px;
+}
+
+.field p {
+  margin: 0;
+}
+
+.field .row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.field .row input:not([type="checkbox"]) {
+  flex: 1;
+}
+
+.field .row input[type="time"],
+.field .row input[type="number"] {
+  flex: 0 0 auto;
+}
+
+.field input.hotkey {
+  cursor: pointer;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+label.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.override {
+  color: var(--amber);
+}
+
+.settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-top: 4px;
+}

@@ -42,13 +42,14 @@
 - [x] Daily due notification
 
 ### Phase 2 — App does everything
-- [ ] Add (paste URL/text) in app; enrichment in background, card updates live
-- [ ] Vault browser: search, filter by tag/status, edit title/tags, archive/restore, delete
-- [ ] Re-enrich from the app
-- [ ] Settings screen: Ollama host + models (picked from installed), hotkey,
-      launch at login, notification time, dedupe threshold, Outline URL/token,
-      extension pairing token
-- [ ] Global hotkey → save clipboard
+- [x] Add (paste URL/text) in app; enrichment in background, card updates live
+- [x] Vault browser: search, filter by tag/status, edit title/tags, archive/restore, delete
+- [x] Re-enrich from the app
+- [x] Settings screen: Ollama host + models (picked from installed, shows the
+      model actually used), hotkey, launch at login, notification time
+      (dedupe threshold, Outline URL/token and extension pairing token land
+      with Phases 3–5)
+- [x] Global hotkey (default ⌃⌥R) → save clipboard
 
 ### Phase 3 — Dedupe
 - [ ] Normalized-URL exact dedupe

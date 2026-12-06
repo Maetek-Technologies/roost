@@ -15,6 +15,16 @@ pub struct Enricher {
     min_summary_chars: usize,
 }
 
+/// Installed models and the ones enrichment resolves to.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ModelReport {
+    pub installed: Vec<String>,
+    /// Model used for summaries/tags (`None`: nothing suitable installed).
+    pub chat: Option<String>,
+    /// Model used for embeddings (`None`: no embedding model installed).
+    pub embed: Option<String>,
+}
+
 /// What enrichment produced for one piece of text.
 #[derive(Debug, Clone, Default)]
 pub struct Enrichment {
@@ -71,10 +81,16 @@ impl Enricher {
         })
     }
 
-    /// Models installed on the local Ollama (empty vec if none), or `None`
-    /// if Ollama isn't reachable. Used by the settings screen too.
-    pub async fn installed_models(&self) -> Option<Vec<String>> {
-        self.models().await
+    /// What's installed and which models enrichment would actually use, or
+    /// `None` if Ollama isn't reachable. Uses the same picking rules as
+    /// [`Enricher::enrich`], so the settings screen can't disagree with it.
+    pub async fn model_report(&self) -> Option<ModelReport> {
+        let installed = self.models().await?;
+        Some(ModelReport {
+            chat: self.pick_chat(&installed),
+            embed: self.pick_embed(&installed),
+            installed,
+        })
     }
 
     /// A two-sentence summary of the given text.

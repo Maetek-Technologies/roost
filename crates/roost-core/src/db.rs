@@ -274,6 +274,44 @@ impl Db {
         )
     }
 
+    /// Back from the dead: active again, keeping its schedule (so it's due
+    /// right away if its old due date has passed).
+    pub fn restore(&self, id: i64) -> Result<()> {
+        self.expect_one(
+            id,
+            self.conn.execute(
+                "UPDATE items SET status = 'active' WHERE id = ?1",
+                params![id],
+            )?,
+        )
+    }
+
+    /// Permanently remove an item. Prefer [`Db::archive`].
+    pub fn delete(&self, id: i64) -> Result<()> {
+        self.expect_one(
+            id,
+            self.conn
+                .execute("DELETE FROM items WHERE id = ?1", params![id])?,
+        )
+    }
+
+    /// User edits: new title and tags. Tags are normalized (trimmed,
+    /// lowercased, deduped, empties dropped); the title can't be blank.
+    pub fn update_item(&self, id: i64, title: &str, tags: &[String]) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            anyhow::bail!("title can't be empty");
+        }
+        let tags_json = serde_json::to_string(&normalize_tags(tags))?;
+        self.expect_one(
+            id,
+            self.conn.execute(
+                "UPDATE items SET title = ?1, tags = ?2 WHERE id = ?3",
+                params![title, tags_json, id],
+            )?,
+        )
+    }
+
     fn expect_one(&self, id: i64, changed: usize) -> Result<()> {
         if changed == 0 {
             anyhow::bail!("no item #{id}");
@@ -301,6 +339,18 @@ impl Db {
         )?;
         Ok(())
     }
+}
+
+/// Trimmed, lowercased, deduped (first occurrence wins), no empties.
+pub fn normalize_tags(tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in tags {
+        let t = t.trim().to_lowercase();
+        if !t.is_empty() && !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
 }
 
 fn row_to_item(row: &rusqlite::Row) -> rusqlite::Result<Item> {
@@ -387,6 +437,33 @@ mod tests {
         db.apply_schedule(b, &later).unwrap();
         assert_eq!(db.due_count().unwrap(), 1);
         assert_eq!(db.due_items().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn archive_restore_delete() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.insert(&text_item("a")).unwrap();
+        db.archive(id).unwrap();
+        assert_eq!(db.get(id).unwrap().status, "archived");
+        db.restore(id).unwrap();
+        assert_eq!(db.get(id).unwrap().status, "active");
+        db.delete(id).unwrap();
+        assert!(db.get(id).is_err());
+        assert!(db.delete(id).is_err());
+        assert!(db.restore(id).is_err());
+    }
+
+    #[test]
+    fn update_item_normalizes_and_validates() {
+        let db = Db::open_in_memory().unwrap();
+        let id = db.insert(&text_item("a")).unwrap();
+        let tags: Vec<String> = [" Rust", "rust", "", "SQL "].map(String::from).to_vec();
+        db.update_item(id, "  New title ", &tags).unwrap();
+        let item = db.get(id).unwrap();
+        assert_eq!(item.title, "New title");
+        assert_eq!(item.tags, vec!["rust", "sql"]);
+        assert!(db.update_item(id, "   ", &[]).is_err());
+        assert!(db.update_item(999, "x", &[]).is_err());
     }
 
     #[test]

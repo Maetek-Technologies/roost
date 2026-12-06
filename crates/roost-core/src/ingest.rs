@@ -18,24 +18,36 @@ use crate::db::{Db, NewItem};
 use crate::enrich::Enrichment;
 use anyhow::Result;
 
-/// Something to capture.
+/// Something to capture. `title`, when given, wins over the page title or
+/// the text's first line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
-    Url(String),
+    Url { url: String, title: Option<String> },
     Text { text: String, title: Option<String> },
 }
 
 impl Input {
     /// A URL if it looks like one, otherwise text.
     pub fn parse(value: &str) -> Input {
+        Self::parse_titled(value, None)
+    }
+
+    /// [`Input::parse`] with a user-supplied title (blank = none).
+    pub fn parse_titled(value: &str, title: Option<String>) -> Input {
+        let title = title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
         let v = value.trim();
         if (v.starts_with("http://") || v.starts_with("https://")) && !v.contains(char::is_whitespace)
         {
-            Input::Url(v.to_string())
+            Input::Url {
+                url: v.to_string(),
+                title,
+            }
         } else {
             Input::Text {
                 text: value.to_string(),
-                title: None,
+                title,
             }
         }
     }
@@ -44,11 +56,11 @@ impl Input {
 /// Turn input into a ready-to-insert item. Fetches the page for URLs.
 pub async fn prepare(input: Input) -> Result<NewItem> {
     match input {
-        Input::Url(url) => {
+        Input::Url { url, title } => {
             let cap = capture::fetch_url(&url).await?;
             Ok(NewItem {
                 kind: "url".into(),
-                title: cap.title,
+                title: title.unwrap_or(cap.title),
                 url: Some(url),
                 content: Some(cap.text),
             })
@@ -57,10 +69,7 @@ pub async fn prepare(input: Input) -> Result<NewItem> {
             if text.trim().is_empty() {
                 anyhow::bail!("nothing to save: text is empty");
             }
-            let title = title
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| title_from_text(&text));
+            let title = title.unwrap_or_else(|| title_from_text(&text));
             Ok(NewItem {
                 kind: "text".into(),
                 title,
@@ -103,7 +112,14 @@ mod tests {
     fn parse_distinguishes_urls_from_text() {
         assert_eq!(
             Input::parse("  https://a.b/c "),
-            Input::Url("https://a.b/c".into())
+            Input::Url {
+                url: "https://a.b/c".into(),
+                title: None
+            }
+        );
+        assert_eq!(
+            Input::parse_titled("https://a.b/c", Some("  ".into())),
+            Input::parse("https://a.b/c")
         );
         assert!(matches!(Input::parse("http is a protocol"), Input::Text { .. }));
         assert!(matches!(
@@ -121,12 +137,9 @@ mod tests {
 
     #[tokio::test]
     async fn prepare_text_uses_given_title_or_derives_one() {
-        let n = prepare(Input::Text {
-            text: "body".into(),
-            title: Some(" Mine ".into()),
-        })
-        .await
-        .unwrap();
+        let n = prepare(Input::parse_titled("body", Some(" Mine ".into())))
+            .await
+            .unwrap();
         assert_eq!((n.kind.as_str(), n.title.as_str()), ("text", "Mine"));
         let n = prepare(Input::Text {
             text: "first line\nsecond".into(),

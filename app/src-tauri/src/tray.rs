@@ -9,6 +9,10 @@ use tauri_plugin_autostart::ManagerExt;
 
 const TRAY_ID: &str = "roost";
 
+/// The tray's "Launch at login" check item, kept so the settings screen can
+/// update it too.
+struct LoginMenuItem(CheckMenuItem<tauri::Wry>);
+
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open roost", true, None::<&str>)?;
     let login = CheckMenuItem::with_id(
@@ -31,6 +35,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
+    app.manage(LoginMenuItem(login.clone()));
     let login_item = login.clone();
     TrayIconBuilder::with_id(TRAY_ID)
         // Template image: macOS recolors it for light/dark menu bars.
@@ -68,6 +73,15 @@ fn set_login_item(app: &AppHandle, item: &CheckMenuItem<tauri::Wry>) {
     if let Err(e) = result {
         eprintln!("roost: couldn't change login item: {e}");
         let _ = item.set_checked(!want);
+    }
+}
+
+/// Make the tray's check item match the OS login-item state.
+pub fn sync_login_item(app: &AppHandle) {
+    if let Some(item) = app.try_state::<LoginMenuItem>() {
+        let _ = item
+            .0
+            .set_checked(app.autolaunch().is_enabled().unwrap_or(false));
     }
 }
 

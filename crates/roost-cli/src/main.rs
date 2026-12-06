@@ -61,6 +61,24 @@ enum Cmd {
     Pop,
     /// Archive an item — it's dead
     Drop { id: i64 },
+    /// Un-archive an item
+    Restore { id: i64 },
+    /// Permanently delete an item (prefer `drop`)
+    Delete {
+        id: i64,
+        /// Required: confirms you mean it
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Change an item's title and/or tags
+    Edit {
+        id: i64,
+        #[arg(long)]
+        title: Option<String>,
+        /// Comma-separated; replaces all tags ("" clears them)
+        #[arg(long)]
+        tags: Option<String>,
+    },
     /// (Re-)run AI enrichment on an item, or every un-enriched item
     Enrich { id: Option<i64> },
     /// Show or change settings shared with the app
@@ -149,8 +167,21 @@ async fn run(cmd: Cmd, out: Out) -> Result<()> {
             pop(&db)
         }
         Cmd::Drop { id } => review(&db, out, id, Outcome::Dead),
+        Cmd::Restore { id } => {
+            db.restore(id)?;
+            let item = db.get(id)?;
+            out.emit(&item, || println!("restored #{id} — {}", item.title))
+        }
+        Cmd::Delete { id, yes } => {
+            if !yes {
+                bail!("deleting is permanent; pass --yes (or use `drop` to archive)");
+            }
+            db.delete(id)?;
+            out.emit(&json!({ "deleted": id }), || println!("deleted #{id}"))
+        }
+        Cmd::Edit { id, title, tags } => edit(&db, out, id, title, tags),
         Cmd::Enrich { id } => enrich(&db, out, id).await,
-        Cmd::Settings { action: None } => show_settings(&db, out),
+        Cmd::Settings { action: None } => show_settings(&db, out).await,
         Cmd::Settings {
             action: Some(SettingsCmd::Set { key, value }),
         } => set_setting(&db, out, &key, &value),
@@ -186,17 +217,7 @@ async fn add(
     title: Option<String>,
     enrich: bool,
 ) -> Result<()> {
-    let input = match Input::parse(&value) {
-        Input::Text { text, .. } => Input::Text {
-            text,
-            title: title.clone(),
-        },
-        url => url,
-    };
-    let mut new = ingest::prepare(input).await?;
-    if let Some(t) = title.filter(|t| !t.trim().is_empty()) {
-        new.title = t.trim().to_string(); // also overrides a fetched page title
-    }
+    let new = ingest::prepare(Input::parse_titled(&value, title)).await?;
     let id = db.insert(&new)?;
     out.note(format!("saved #{id} — {}", new.title));
 
@@ -441,12 +462,15 @@ fn env_overridden() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-fn show_settings(db: &Db, out: Out) -> Result<()> {
+async fn show_settings(db: &Db, out: Out) -> Result<()> {
     let effective = Settings::effective(db)?;
     let overridden = env_overridden();
+    // Which models enrichment really uses (configured ones may be missing).
+    let models = Enricher::new(&effective).model_report().await;
     let report = json!({
         "settings": effective,
         "env_overrides": overridden.iter().map(|(_, f)| f).collect::<Vec<_>>(),
+        "resolved_models": models,
     });
     out.emit(&report, || {
         if let Value::Object(fields) = &report["settings"] {
@@ -458,6 +482,31 @@ fn show_settings(db: &Db, out: Out) -> Result<()> {
                 }
             }
         }
+        match &models {
+            None => println!("\nollama: unreachable at {}", effective.ollama_host),
+            Some(m) => {
+                let used = |v: &Option<String>| v.clone().unwrap_or_else(|| "none installed".into());
+                println!("\nin use:  summaries/tags → {}", used(&m.chat));
+                println!("         embeddings     → {}", used(&m.embed));
+            }
+        }
+    })
+}
+
+fn edit(db: &Db, out: Out, id: i64, title: Option<String>, tags: Option<String>) -> Result<()> {
+    if title.is_none() && tags.is_none() {
+        bail!("nothing to change: give --title and/or --tags");
+    }
+    let item = db.get(id)?;
+    let title = title.unwrap_or(item.title);
+    let tags = match tags {
+        Some(t) => t.split(',').map(str::to_string).collect(),
+        None => item.tags,
+    };
+    db.update_item(id, &title, &tags)?;
+    let item = db.get(id)?;
+    out.emit(&item, || {
+        println!("#{id} {}  [{}]", item.title, item.tags.join(", "))
     })
 }
 
