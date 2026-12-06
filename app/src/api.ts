@@ -139,6 +139,22 @@ export const modelReport = (opts: { host?: string; chatModel?: string; embedMode
     embedModel: opts.embedModel ?? null,
   });
 
+// ---- browser extension
+
+export type ExtensionInfo = {
+  port: number;
+  /** null while the local server is listening. */
+  server_error: string | null;
+  token: string;
+  /** Folder to pick in edge://extensions → Load unpacked. */
+  folder: string;
+};
+
+export const extensionInfo = () => invoke<ExtensionInfo>("extension_info");
+/** New token; the extension has to be paired again. */
+export const regenerateExtensionToken = () => invoke<ExtensionInfo>("regenerate_extension_token");
+export const copyText = (text: string) => invoke<void>("copy_text", { text });
+
 // ---- events
 
 export type EnrichedEvent = { id: number; ok: boolean };

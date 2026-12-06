@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 import {
+  copyText,
+  type ExtensionInfo,
+  extensionInfo,
   getSettings,
   modelReport,
   type ModelReport,
+  regenerateExtensionToken,
   saveSettings,
   setLoginItem,
   type Settings as SettingsT,
@@ -219,6 +223,8 @@ export default function Settings({ onError }: SettingsProps) {
         </Field>
       </section>
 
+      <ExtensionSection onError={onError} />
+
       <div className="settings-actions">
         <button className="primary" disabled={!dirty || saving} onClick={save}>
           {saving ? "Saving…" : "Save settings"}
@@ -348,5 +354,104 @@ function HotkeyInput({ value, onChange }: { value: string; onChange: (v: string)
         (e.target as HTMLInputElement).blur();
       }}
     />
+  );
+}
+
+/** Pairing token and setup steps for the browser extension. Applies immediately. */
+function ExtensionSection({ onError }: { onError: (e: string) => void }) {
+  const [info, setInfo] = useState<ExtensionInfo | null>(null);
+  const [revealed, setRevealed] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+
+  useEffect(() => {
+    extensionInfo().then(setInfo).catch((e) => onError(String(e)));
+  }, []);
+
+  if (!info) return null;
+
+  const copy = async (what: string, text: string) => {
+    try {
+      await copyText(text);
+      setCopied(what);
+      setTimeout(() => setCopied(null), 1500);
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+
+  const regenerate = async () => {
+    try {
+      setInfo(await regenerateExtensionToken());
+      setConfirming(false);
+      setRevealed(true);
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+
+  return (
+    <section>
+      <h3>Browser extension</h3>
+      <Field label="Status">
+        {info.server_error ? (
+          <p className="small override">Not available: {info.server_error}</p>
+        ) : (
+          <p className="muted small">Listening for the extension on 127.0.0.1:{info.port} (this Mac only).</p>
+        )}
+      </Field>
+      <Field
+        label="Pairing token"
+        hint="Paste this into the extension the first time you use it. It works like a password: only the extension should have it."
+      >
+        <div className="row">
+          <input readOnly value={revealed ? info.token : "•".repeat(24)} spellCheck={false} style={{ flex: 1 }} />
+          <button className="link" onClick={() => setRevealed(!revealed)}>
+            {revealed ? "Hide" : "Show"}
+          </button>
+          <button className="link" onClick={() => copy("token", info.token)}>
+            {copied === "token" ? "Copied" : "Copy"}
+          </button>
+        </div>
+        {confirming ? (
+          <p className="small">
+            The extension will stop working until you paste the new token.{" "}
+            <button className="link" onClick={regenerate}>
+              Make a new token
+            </button>{" "}
+            ·{" "}
+            <button className="link" onClick={() => setConfirming(false)}>
+              Keep this one
+            </button>
+          </p>
+        ) : (
+          <p className="small">
+            <button className="link" onClick={() => setConfirming(true)}>
+              Make a new token…
+            </button>
+          </p>
+        )}
+      </Field>
+      <Field label="Install in Edge">
+        <ol className="small steps">
+          <li>
+            Open <code>edge://extensions</code> and turn on <b>Developer mode</b>.
+          </li>
+          <li>
+            Click <b>Load unpacked</b> and choose{" "}
+            <code>{info.folder}</code>{" "}
+            <button className="link" onClick={() => copy("folder", info.folder)}>
+              {copied === "folder" ? "Copied" : "Copy path"}
+            </button>
+            . (In the file picker, ⌘⇧G lets you paste the path.)
+          </li>
+          <li>Pin roost to the toolbar, click it on any page, and paste the token.</li>
+        </ol>
+        <p className="muted small">
+          Click the button or press ⌥⇧R to save a page. Right-click a page, link or selection for "Save … to roost".
+          Change the shortcut at <code>edge://extensions/shortcuts</code>.
+        </p>
+      </Field>
+    </section>
   );
 }

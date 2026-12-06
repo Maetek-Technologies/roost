@@ -83,7 +83,7 @@ pub enum Added {
 pub async fn add(vault: &impl Vault, input: Input, opts: AddOptions) -> Result<Added> {
     let check = opts.on_duplicate != OnDuplicate::Save;
     if check {
-        if let Input::Url { url, .. } = &input {
+        if let Some(url) = input.url() {
             if let Some(d) = vault.with(|db| dedupe::find_by_url(db, url))? {
                 return resolve(vault, d, None, opts.on_duplicate);
             }
@@ -153,6 +153,14 @@ impl Duplicate {
 pub enum Input {
     Url { url: String, title: Option<String> },
     Text { text: String, title: Option<String> },
+    /// A page whose text was already extracted (e.g. by the browser
+    /// extension, which can read pages behind a login). Empty `text`
+    /// falls back to fetching `url`.
+    Page {
+        url: String,
+        title: Option<String>,
+        text: String,
+    },
 }
 
 impl Input {
@@ -162,6 +170,14 @@ impl Input {
     }
 
     /// [`Input::parse`] with a user-supplied title (blank = none).
+    /// The URL, for inputs that have one.
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            Input::Url { url, .. } | Input::Page { url, .. } => Some(url),
+            Input::Text { .. } => None,
+        }
+    }
+
     pub fn parse_titled(value: &str, title: Option<String>) -> Input {
         let title = title
             .map(|t| t.trim().to_string())
@@ -185,6 +201,19 @@ impl Input {
 /// Turn input into a ready-to-insert item. Fetches the page for URLs.
 pub async fn prepare(input: Input) -> Result<NewItem> {
     match input {
+        Input::Page { url, title, text } if !text.trim().is_empty() => {
+            let title = title
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| title_from_text(&text));
+            Ok(NewItem {
+                kind: "url".into(),
+                title,
+                url: Some(url),
+                content: Some(tidy_page_text(&text)),
+            })
+        }
+        Input::Page { url, title, .. } => Box::pin(prepare(Input::Url { url, title })).await,
         Input::Url { url, title } => {
             let cap = capture::fetch_url(&url).await?;
             Ok(NewItem {
@@ -208,6 +237,28 @@ pub async fn prepare(input: Input) -> Result<NewItem> {
         }
     }
 }
+
+/// Browser-extracted text: trim lines, collapse runs of blank lines, cap
+/// at capture's size limit.
+fn tidy_page_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut blank = 0;
+    for line in text.lines().map(str::trim_end) {
+        if line.trim().is_empty() {
+            blank += 1;
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(if blank > 0 { "\n\n" } else { "\n" });
+        }
+        blank = 0;
+        out.push_str(line.trim_start());
+    }
+    out.chars().take(MAX_PAGE_CHARS).collect()
+}
+
+/// Longest page text kept from the browser (~a long book chapter).
+const MAX_PAGE_CHARS: usize = 500_000;
 
 /// First non-blank line, whitespace-collapsed, at most 80 chars.
 pub fn title_from_text(text: &str) -> String {
@@ -348,5 +399,27 @@ mod tests {
         let json = serde_json::to_value(&added).unwrap();
         assert_eq!(json["status"], "saved");
         assert_eq!(json["item"]["title"], "a note");
+    }
+
+    #[tokio::test]
+    async fn page_input_uses_given_text_without_fetching() {
+        let n = prepare(Input::Page {
+            url: "https://wiki.invalid/doc".into(),
+            title: Some("  ".into()),
+            text: "  Heading  \n\n\n\n body line\nnext\n".into(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(n.kind, "url");
+        assert_eq!(n.title, "Heading");
+        assert_eq!(n.content.as_deref(), Some("Heading\n\nbody line\nnext"));
+        assert_eq!(n.url.as_deref(), Some("https://wiki.invalid/doc"));
+        // No text: falls back to fetching (which fails for .invalid).
+        let empty = Input::Page {
+            url: "https://wiki.invalid/doc".into(),
+            title: None,
+            text: " ".into(),
+        };
+        assert!(prepare(empty).await.is_err());
     }
 }

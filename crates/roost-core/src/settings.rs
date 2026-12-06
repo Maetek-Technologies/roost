@@ -4,6 +4,26 @@ use chrono::NaiveTime;
 use serde::{Deserialize, Serialize};
 
 const KEY: &str = "settings";
+const TOKEN_KEY: &str = "extension_token";
+
+/// The secret the browser extension sends to the app's local server.
+/// Created on first use; kept out of [`Settings`] so it's never echoed in
+/// settings output.
+pub fn extension_token(db: &Db) -> Result<String> {
+    match db.get_setting(TOKEN_KEY)? {
+        Some(t) if !t.is_empty() => Ok(t),
+        _ => regenerate_extension_token(db),
+    }
+}
+
+/// Replace the token; paired extensions must be re-paired.
+pub fn regenerate_extension_token(db: &Db) -> Result<String> {
+    let mut bytes = [0u8; 20];
+    getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    db.set_setting(TOKEN_KEY, &token)?;
+    Ok(token)
+}
 
 /// Configuration shared by the app and the CLI, stored in the vault.
 ///
@@ -160,6 +180,17 @@ mod tests {
         }
         let db = Db::open_in_memory().unwrap();
         assert!(Settings { notify_time: "x".into(), ..ok.clone() }.save(&db).is_err());
+    }
+
+    #[test]
+    fn extension_token_is_stable_until_regenerated() {
+        let db = Db::open_in_memory().unwrap();
+        let t = extension_token(&db).unwrap();
+        assert_eq!(t.len(), 40);
+        assert_eq!(extension_token(&db).unwrap(), t);
+        let t2 = regenerate_extension_token(&db).unwrap();
+        assert_ne!(t2, t);
+        assert_eq!(extension_token(&db).unwrap(), t2);
     }
 
     #[test]

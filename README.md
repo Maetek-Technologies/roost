@@ -13,6 +13,7 @@ crates/
   roost-core/   shared library: SQLite vault, SM-2 scheduler,
                 page capture, Ollama enrichment client
   roost-cli/    the `roost` CLI binary
+extension/      MV3 browser extension (talks to the app on 127.0.0.1)
 app/
   src/          React UI: review deck, vault browser, settings
   src-tauri/    Tauri v2 menu-bar shell (tray, hotkey, notifications)
@@ -46,6 +47,16 @@ Every CLI command accepts `--json`. Errors go to stderr (as `{"error": ...}`
 with `--json`) with a nonzero exit. `add --no-enrich` skips Ollama for fast
 bulk loading; `roost enrich` catches up later.
 
+### Browser extension (Edge)
+
+`extension/` is an unpacked MV3 extension. Load it in `edge://extensions`
+(turn on Developer mode, then Load unpacked), click it on any page, and paste
+the pairing token from roost → Settings → Browser extension. The toolbar
+button (or ⌥⇧R) saves the page, using the text as rendered in the browser so
+pages behind a login save properly. Right-click saves a page, link or
+selection. The app must be running: it listens on `127.0.0.1:47821` and
+accepts only requests that carry the token.
+
 ### Duplicates
 
 Before saving, roost checks for the same URL (ignoring `www.`, `#fragments`,
@@ -53,7 +64,7 @@ tracking parameters and trailing slashes) and, with an embedding model
 installed, for content at least `dedupe_threshold` similar. On a match
 nothing is saved and you choose:
 
-- **App:** "Review it again" (makes the existing item due now), "Save anyway", or cancel.
+- **App / extension popup:** "Review it again" (makes the existing item due now), "Save anyway", or cancel.
 - **Hotkey:** a URL you already have is put back into today's review; similar
   content is saved anyway, and the notification names the item it resembles.
 - **CLI:** `roost add` exits with code **3** and prints
@@ -93,7 +104,7 @@ See [docs/PLAN.md](docs/PLAN.md) for the build plan.
 - [x] CLI capture + Ollama enrichment + SM-2 scheduling
 - [x] Review window (Tauri)
 - [x] Tray / menu-bar app instead of a window
-- [ ] Browser extension share button
+- [x] Browser extension (Edge/Chromium)
 - [x] Global capture hotkey (saves the clipboard)
 - [x] In-app add, vault browser, settings screen
 - [ ] Outline capture (pull items via the Outline API)

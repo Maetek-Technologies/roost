@@ -3,7 +3,7 @@
 
 use crate::{tray, AppState};
 use anyhow::{anyhow, Result};
-use roost_core::dedupe;
+use roost_core::dedupe::{self, Duplicate, MatchKind};
 use roost_core::enrich::Enricher;
 use roost_core::ingest::{self, AddOptions, Added, Input, OnDuplicate, Pending, Vault};
 use roost_core::{Item, Settings};
@@ -35,17 +35,12 @@ impl Vault for AppVault<'_> {
 
 /// Capture a URL or text (fetching the page for URLs), checking for
 /// duplicates first. A saved item is enriched in the background.
-pub async fn add(
-    app: &AppHandle,
-    value: &str,
-    title: Option<String>,
-    on_duplicate: OnDuplicate,
-) -> Result<Added> {
+pub async fn add(app: &AppHandle, input: Input, on_duplicate: OnDuplicate) -> Result<Added> {
     let opts = AddOptions {
         on_duplicate,
         semantic: true,
     };
-    let added = ingest::add(&AppVault(app), Input::parse_titled(value, title), opts).await?;
+    let added = ingest::add(&AppVault(app), input, opts).await?;
     match &added {
         Added::Saved { item } => eprintln!("roost: saved #{}", item.id),
         Added::Bumped { duplicate: d } | Added::Duplicate { duplicate: d, .. } => {
@@ -61,6 +56,34 @@ pub async fn add(
         Added::Duplicate { .. } => {}
     }
     Ok(added)
+}
+
+/// The result of a capture with no one to ask (hotkey, context menu).
+pub enum Unattended {
+    Saved(Item),
+    /// Similar to `like`, but saved anyway: losing the capture would be
+    /// worse than a duplicate.
+    SavedAnyway { item: Item, like: Box<Duplicate> },
+    /// A URL already saved; that item was brought back into review.
+    Bumped(Duplicate),
+}
+
+/// Capture without asking: known URLs are bumped, similar content is saved.
+pub async fn add_unattended(app: &AppHandle, input: Input) -> Result<Unattended> {
+    Ok(match add(app, input, OnDuplicate::Report).await? {
+        Added::Saved { item } => Unattended::Saved(item),
+        Added::Bumped { duplicate } => Unattended::Bumped(duplicate),
+        Added::Duplicate { duplicate, pending } => match (duplicate.kind, pending) {
+            (MatchKind::Similar, Some(p)) => Unattended::SavedAnyway {
+                item: save_pending(app, p)?,
+                like: Box::new(duplicate),
+            },
+            _ => {
+                bump(app, duplicate.item.id)?;
+                Unattended::Bumped(duplicate)
+            }
+        },
+    })
 }
 
 /// Save a capture that `add` held back as a duplicate, and enrich it.

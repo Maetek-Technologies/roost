@@ -59,8 +59,12 @@
 - [x] Requires `ollama pull nomic-embed-text`
 
 ### Phase 4 — Browser extension
-- [ ] MV3 (Chrome/Edge): toolbar button + context menu; sends URL/title/selection
-- [ ] POST to tray app on 127.0.0.1 with pairing token; error badge if app is down
+- [x] MV3 extension in `extension/` (built for Edge; any Chromium browser): toolbar
+      popup (⌥⇧R) saves the page with its rendered text, so pages behind a login work;
+      selection or page choice; same duplicate prompt as the app
+- [x] Context menu: save page / link / selection, result shown on the toolbar badge
+- [x] App serves 127.0.0.1:47821 (`/v1/status`, `/v1/add`, `/v1/bump`); bearer
+      pairing token from Settings; loopback Host and extension Origin enforced
 
 ### Phase 5 — Outline import
 - [ ] Pull all documents from self-hosted Outline; store doc id; re-sync updates

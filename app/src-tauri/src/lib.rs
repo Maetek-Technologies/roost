@@ -2,6 +2,7 @@ mod background;
 mod commands;
 mod hotkey;
 mod pipeline;
+mod server;
 mod tray;
 
 use roost_core::{Db, Settings};
@@ -107,6 +108,7 @@ pub fn run() {
             });
             tray::create(app.handle())?;
             background::spawn(app.handle().clone());
+            server::spawn(app.handle().clone());
             // Catch up on embeddings (e.g. after installing an embedding
             // model) so duplicate checks cover the whole vault.
             let handle = app.handle().clone();
@@ -152,6 +154,9 @@ pub fn run() {
             commands::add_item,
             commands::bump_item,
             commands::check_url,
+            commands::extension_info,
+            commands::regenerate_extension_token,
+            commands::copy_text,
             commands::find_duplicates,
             commands::dismiss_duplicate,
             commands::update_item,

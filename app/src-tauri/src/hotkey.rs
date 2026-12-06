@@ -1,8 +1,7 @@
 //! The global capture hotkey: press it anywhere and the clipboard is saved.
 
-use crate::pipeline;
-use roost_core::dedupe::MatchKind;
-use roost_core::ingest::{Added, OnDuplicate};
+use crate::pipeline::{self, Unattended};
+use roost_core::ingest::Input;
 use tauri::AppHandle;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -60,30 +59,18 @@ fn capture_clipboard(app: AppHandle) {
     });
 }
 
-/// There's no one to ask from a hotkey, so: a URL you already have is
-/// bumped back into review; merely similar content is saved anyway (losing
-/// the clipboard would be worse than a duplicate), with a heads-up.
+/// No one to ask from a hotkey: see [`pipeline::add_unattended`].
 async fn capture(app: &AppHandle, text: &str) -> anyhow::Result<String> {
-    Ok(match pipeline::add(app, text, None, OnDuplicate::Report).await? {
-        Added::Saved { item } => format!("Saved: {}", item.title),
-        Added::Bumped { duplicate } => format!("Already saved: {}", duplicate.item.title),
-        Added::Duplicate { duplicate, pending } => match (duplicate.kind, pending) {
-            (MatchKind::Similar, Some(p)) => {
-                let item = pipeline::save_pending(app, p)?;
-                format!(
-                    "Saved: {} ({} to “{}”)",
-                    item.title,
-                    duplicate.reason(),
-                    duplicate.item.title
-                )
-            }
-            _ => {
-                pipeline::bump(app, duplicate.item.id)?;
-                format!(
-                    "Already saved: {} — it's back in today's review.",
-                    duplicate.item.title
-                )
-            }
-        },
+    Ok(match pipeline::add_unattended(app, Input::parse(text)).await? {
+        Unattended::Saved(item) => format!("Saved: {}", item.title),
+        Unattended::SavedAnyway { item, like } => format!(
+            "Saved: {} ({} to “{}”)",
+            item.title,
+            like.reason(),
+            like.item.title
+        ),
+        Unattended::Bumped(d) => {
+            format!("Already saved: {} — it's back in today's review.", d.item.title)
+        }
     })
 }

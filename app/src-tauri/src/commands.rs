@@ -1,6 +1,6 @@
 //! Every command the frontend can invoke. Keep in sync with app/src/api.ts.
 
-use crate::{hotkey, pipeline, tray, AppState};
+use crate::{hotkey, pipeline, server, tray, AppState};
 use roost_core::dedupe::{self, Duplicate, Pair};
 use roost_core::enrich::{Enricher, ModelReport};
 use roost_core::ingest::{Added, Input, OnDuplicate};
@@ -61,7 +61,7 @@ pub async fn add_item(
     title: Option<String>,
     on_duplicate: Option<OnDuplicate>,
 ) -> CmdResult<Added> {
-    pipeline::add(&app, &value, title, on_duplicate.unwrap_or_default())
+    pipeline::add(&app, Input::parse_titled(&value, title), on_duplicate.unwrap_or_default())
         .await
         .map_err(|e| format!("{e:#}"))
 }
@@ -70,9 +70,9 @@ pub async fn add_item(
 /// no fetch — so the add box can warn while you type.
 #[tauri::command]
 pub fn check_url(state: State<AppState>, value: String) -> CmdResult<Option<Duplicate>> {
-    match Input::parse(&value) {
-        Input::Url { url, .. } => state.with_db(|db| dedupe::find_by_url(db, &url)),
-        Input::Text { .. } => Ok(None),
+    match Input::parse(&value).url() {
+        Some(url) => state.with_db(|db| dedupe::find_by_url(db, url)),
+        None => Ok(None),
     }
 }
 
@@ -226,4 +226,52 @@ pub async fn model_report(
         settings.embed_model = m;
     }
     Ok(Enricher::new(&settings).model_report().await)
+}
+
+// ---- browser extension
+
+#[derive(Serialize)]
+pub struct ExtensionInfo {
+    port: u16,
+    /// `None` while the local server is listening.
+    server_error: Option<String>,
+    token: String,
+    /// Where the unpacked extension lives (for "Load unpacked").
+    folder: String,
+}
+
+fn extension_info_for(app: &AppHandle, token: String) -> ExtensionInfo {
+    // The extension ships in the repo next to the app (personal build).
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../extension");
+    let folder = folder.canonicalize().unwrap_or(folder);
+    ExtensionInfo {
+        port: server::PORT,
+        server_error: app.state::<server::ServerStatus>().error(),
+        token,
+        folder: folder.display().to_string(),
+    }
+}
+
+#[tauri::command]
+pub fn extension_info(app: AppHandle, state: State<AppState>) -> CmdResult<ExtensionInfo> {
+    let token = state.with_db(settings::extension_token)?;
+    Ok(extension_info_for(&app, token))
+}
+
+/// New pairing token; the extension must be paired again.
+#[tauri::command]
+pub fn regenerate_extension_token(
+    app: AppHandle,
+    state: State<AppState>,
+) -> CmdResult<ExtensionInfo> {
+    let token = state.with_db(settings::regenerate_extension_token)?;
+    Ok(extension_info_for(&app, token))
+}
+
+/// Put text on the clipboard (the webview's clipboard API is unreliable).
+#[tauri::command]
+pub fn copy_text(app: AppHandle, text: String) -> CmdResult<()> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard().write_text(text).map_err(|e| e.to_string())
 }
