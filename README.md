@@ -57,6 +57,18 @@ pages behind a login save properly. Right-click saves a page, link or
 selection. The app must be running: it listens on `127.0.0.1:47821` and
 accepts only requests that carry the token.
 
+### Outline
+
+Set your Outline URL and API key in Settings → Outline (or
+`roost settings set outline_url https://…` and `roost outline set-key`, which
+reads the key from stdin). The key is kept in the macOS Keychain. Every
+document is imported as an **archived reference item**: you can search it in
+the Vault (filter: Archived/All) and duplicate checks use it, but it's only
+scheduled for review if you restore it. Restoring it also generates its
+summary and tags. roost syncs every hour while it runs, or on demand with
+"Sync now" or `roost outline sync`. When a doc is edited in Outline, roost
+updates the item and regenerates its summary, keeping its schedule.
+
 ### Duplicates
 
 Before saving, roost checks for the same URL (ignoring `www.`, `#fragments`,
@@ -107,7 +119,7 @@ See [docs/PLAN.md](docs/PLAN.md) for the build plan.
 - [x] Browser extension (Edge/Chromium)
 - [x] Global capture hotkey (saves the clipboard)
 - [x] In-app add, vault browser, settings screen
-- [ ] Outline capture (pull items via the Outline API)
+- [x] Outline import (reference items, hourly sync)
 - [x] Dedupe at capture time (same URL or embedding similarity)
 - [ ] Proper app icons (`npm run tauri icon <png>`)
 

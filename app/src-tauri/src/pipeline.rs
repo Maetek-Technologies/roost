@@ -100,6 +100,9 @@ pub fn bump(app: &AppHandle, id: i64) -> Result<Item> {
         db.bump(id)?;
         db.get(id)
     })?;
+    if item.enriched_at.is_none() {
+        spawn_enrich(app.clone(), id);
+    }
     vault_changed(app);
     Ok(item)
 }

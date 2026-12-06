@@ -18,6 +18,7 @@ pub fn spawn(app: AppHandle) {
         if let Err(e) = maybe_notify(&app) {
             eprintln!("roost: notification check failed: {e}");
         }
+        crate::outline_sync::maybe_auto_sync(&app);
         std::thread::sleep(TICK);
     });
 }

@@ -37,8 +37,11 @@ export default function VaultList({ items, selectedId, onSelect, onTag }: Props)
           onClick={() => onSelect(item.id)}
         >
           <div className="vault-row-top">
-            <span className="vault-kind" title={item.kind === "url" ? "Link" : "Text"}>
-              {item.kind === "url" ? "url" : "txt"}
+            <span
+              className="vault-kind"
+              title={item.kind === "url" ? "Link" : item.kind === "outline" ? "Outline doc" : "Text"}
+            >
+              {item.kind === "url" ? "url" : item.kind === "outline" ? "doc" : "txt"}
             </span>
             <span className="vault-row-title">{item.title}</span>
           </div>

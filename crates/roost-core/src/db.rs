@@ -24,6 +24,8 @@ pub struct Item {
     pub interval_days: f64,
     pub ease: f64,
     pub repetitions: i64,
+    /// Where an imported item came from, e.g. `outline:<doc id>`.
+    pub source_id: Option<String>,
 }
 
 /// List queries return at most this many characters of `content`.
@@ -77,10 +79,14 @@ const MIGRATIONS: &[&str] = &[
         b INTEGER NOT NULL,
         PRIMARY KEY (a, b)
     );",
+    // v4: items imported from elsewhere (Outline) remember where from.
+    "ALTER TABLE items ADD COLUMN source_id TEXT;
+    ALTER TABLE items ADD COLUMN source_updated_at TEXT;
+    CREATE UNIQUE INDEX idx_items_source ON items(source_id) WHERE source_id IS NOT NULL;",
 ];
 
 const ITEM_COLUMNS: &str = "id, kind, title, url, content, summary, tags, status,
-    created_at, due_at, enriched_at, interval_days, ease, repetitions";
+    created_at, due_at, enriched_at, interval_days, ease, repetitions, source_id";
 
 fn list_columns() -> String {
     ITEM_COLUMNS.replace(
@@ -319,6 +325,63 @@ impl Db {
         )
     }
 
+    // ---- imported items
+
+    /// The item imported from `source_id`, with when the source last changed.
+    pub fn find_by_source(&self, source_id: &str) -> Result<Option<(Item, Option<String>)>> {
+        let id: Option<(i64, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT id, source_updated_at FROM items WHERE source_id = ?1",
+                params![source_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match id {
+            Some((id, updated)) => Ok(Some((self.get(id)?, updated))),
+            None => Ok(None),
+        }
+    }
+
+    /// Insert an imported item as archived reference material (searchable
+    /// and used for dedupe, but not scheduled until restored).
+    pub fn insert_reference(
+        &self,
+        item: &NewItem,
+        source_id: &str,
+        source_updated_at: &str,
+    ) -> Result<i64> {
+        let id = self.insert(item)?;
+        self.conn.execute(
+            "UPDATE items SET status = 'archived', source_id = ?1, source_updated_at = ?2
+             WHERE id = ?3",
+            params![source_id, source_updated_at, id],
+        )?;
+        Ok(id)
+    }
+
+    /// Replace an item's title and text with its source's latest version
+    /// and attach the source. The embedding is cleared (to be recomputed);
+    /// status, schedule, summary and tags are kept.
+    pub fn update_from_source(
+        &self,
+        id: i64,
+        title: &str,
+        content: &str,
+        source_id: &str,
+        source_updated_at: &str,
+    ) -> Result<()> {
+        self.expect_one(
+            id,
+            self.conn.execute(
+                "UPDATE items SET title = ?1, content = ?2, embedding = NULL,
+                     source_id = ?3, source_updated_at = ?4
+                 WHERE id = ?5",
+                params![title, content, source_id, source_updated_at, id],
+            )?,
+        )
+    }
+
     // ---- dedupe support
 
     /// Every stored embedding, any status.
@@ -464,6 +527,7 @@ fn row_to_item(row: &rusqlite::Row) -> rusqlite::Result<Item> {
         interval_days: row.get("interval_days")?,
         ease: row.get("ease")?,
         repetitions: row.get("repetitions")?,
+        source_id: row.get("source_id")?,
     })
 }
 

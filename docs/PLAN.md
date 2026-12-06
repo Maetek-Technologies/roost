@@ -67,9 +67,13 @@
       pairing token from Settings; loopback Host and extension Origin enforced
 
 ### Phase 5 — Outline import
-- [ ] Pull all documents from self-hosted Outline; store doc id; re-sync updates
-- [ ] App button + `roost outline pull`
-- [ ] Native TLS roots
+- [x] Import every document as archived reference (searchable, used for dedupe,
+      scheduled only if restored; enriched on restore); `source_id` links item ↔ doc
+- [x] Incremental sync (newest-edit first, cursor); edits update text/title and
+      re-enrich; pages saved earlier from the browser get linked, not duplicated
+- [x] Settings: URL, API key (macOS Keychain), Sync now, hourly auto-sync;
+      `roost outline status|sync [--full]|set-key|forget-key`
+- [x] Native TLS roots (trusts the home-lab CA from the macOS keychain)
 
 ### Phase 6 — Polish
 - [ ] App icons

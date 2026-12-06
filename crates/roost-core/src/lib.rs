@@ -3,6 +3,7 @@ pub mod db;
 pub mod dedupe;
 pub mod enrich;
 pub mod ingest;
+pub mod outline;
 pub mod scheduler;
 pub mod settings;
 

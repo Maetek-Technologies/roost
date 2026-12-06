@@ -49,6 +49,11 @@ pub struct Settings {
     /// of something already saved. Related docs score ~0.6–0.75 with
     /// nomic-embed-text; copies of the same page score 0.85+.
     pub dedupe_threshold: f64,
+    /// Self-hosted Outline to import from, e.g. "https://outline.example.com".
+    /// Empty = not set up. The API key lives in the macOS Keychain.
+    pub outline_url: String,
+    /// Sync Outline hourly in the background while the app runs.
+    pub outline_auto_sync: bool,
 }
 
 impl Default for Settings {
@@ -62,6 +67,8 @@ impl Default for Settings {
             notify_time: "09:00".into(),
             hotkey: "Control+Alt+R".into(),
             dedupe_threshold: 0.85,
+            outline_url: String::new(),
+            outline_auto_sync: true,
         }
     }
 }
@@ -115,6 +122,10 @@ impl Settings {
         }
         if self.notify_at().is_none() {
             bail!("notify_time must be HH:MM (24-hour), e.g. 09:00");
+        }
+        let outline = self.outline_url.trim();
+        if !outline.is_empty() && !(outline.starts_with("https://") || outline.starts_with("http://")) {
+            bail!("outline_url must start with https://");
         }
         if !(0.5..=1.0).contains(&self.dedupe_threshold) {
             bail!("dedupe_threshold must be between 0.5 and 1.0");

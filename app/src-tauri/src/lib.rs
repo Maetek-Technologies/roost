@@ -1,6 +1,7 @@
 mod background;
 mod commands;
 mod hotkey;
+mod outline_sync;
 mod pipeline;
 mod server;
 mod tray;
@@ -102,6 +103,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
+            app.manage(outline_sync::Syncing::default());
             app.manage(AppState {
                 db: Mutex::new(Db::open_default()?),
                 blurred_at: Mutex::new(None),
@@ -157,6 +159,10 @@ pub fn run() {
             commands::extension_info,
             commands::regenerate_extension_token,
             commands::copy_text,
+            commands::outline_status,
+            commands::save_outline_key,
+            commands::forget_outline_key,
+            commands::sync_outline,
             commands::find_duplicates,
             commands::dismiss_duplicate,
             commands::update_item,

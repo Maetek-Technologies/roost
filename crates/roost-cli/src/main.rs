@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use roost_core::enrich::{Enricher, Enrichment};
 use roost_core::dedupe::{self, MatchKind};
 use roost_core::ingest::{self, AddOptions, Added, Input, OnDuplicate};
+use roost_core::outline;
 use roost_core::scheduler::{self, Outcome};
 use roost_core::settings::{self, Settings};
 use roost_core::{Db, Item};
@@ -98,6 +99,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<DupesCmd>,
     },
+    /// Import from your Outline wiki (as archived reference items)
+    Outline {
+        #[command(subcommand)]
+        action: OutlineCmd,
+    },
     /// Show or change settings shared with the app
     Settings {
         #[command(subcommand)]
@@ -109,6 +115,22 @@ enum Cmd {
 enum SettingsCmd {
     /// Change a stored setting (env vars still override it)
     Set { key: String, value: String },
+}
+
+#[derive(Subcommand)]
+enum OutlineCmd {
+    /// Whether Outline is set up, and the last sync's result
+    Status,
+    /// Import new and edited documents now
+    Sync {
+        /// Re-check every document, not just ones edited since the last sync
+        #[arg(long)]
+        full: bool,
+    },
+    /// Save the Outline API key (read from stdin) to the macOS Keychain
+    SetKey,
+    /// Remove the API key from the Keychain
+    ForgetKey,
 }
 
 #[derive(Subcommand)]
@@ -233,6 +255,7 @@ async fn run(cmd: Cmd, out: Out) -> Result<()> {
             threshold,
             action: None,
         } => dupes(&db, out, threshold).await,
+        Cmd::Outline { action } => outline(&db, out, action).await,
         Cmd::Settings { action: None } => show_settings(&db, out).await,
         Cmd::Settings {
             action: Some(SettingsCmd::Set { key, value }),
@@ -421,6 +444,101 @@ async fn dupes(db: &Db, out: Out, threshold: Option<f64>) -> Result<()> {
 `roost drop <id>` archives one; `roost dupes dismiss <a> <b>` if they're not duplicates.");
         }
     })
+}
+
+// ---------------------------------------------------------------- outline
+
+fn outline_client(db: &Db) -> Result<outline::Client> {
+    let url = Settings::effective(db)?.outline_url;
+    if url.trim().is_empty() {
+        bail!("Outline isn't set up: roost settings set outline_url https://your-outline");
+    }
+    let key = outline::api_key()?
+        .ok_or_else(|| anyhow!("no Outline API key: create one in Outline → Settings → API, then `roost outline set-key`"))?;
+    outline::Client::new(&url, &key)
+}
+
+async fn outline(db: &Db, out: Out, action: OutlineCmd) -> Result<()> {
+    match action {
+        OutlineCmd::Status => {
+            let url = Settings::effective(db)?.outline_url;
+            let has_key = outline::api_key()?.is_some();
+            let last = outline::last_sync(db)?;
+            let report = json!({ "url": url, "has_key": has_key, "last_sync": last });
+            out.emit(&report, || {
+                println!("url:       {}", if url.is_empty() { "(not set)" } else { &url });
+                println!("api key:   {}", if has_key { "saved in Keychain" } else { "(not set)" });
+                match &last {
+                    None => println!("last sync: never"),
+                    Some(r) => println!("last sync: {} — {}", short_date(&r.at), describe_sync(r)),
+                }
+            })
+        }
+        OutlineCmd::SetKey => {
+            let mut key = String::new();
+            if !out.json {
+                eprint!("Outline API key: ");
+            }
+            std::io::stdin().read_line(&mut key)?;
+            let key = key.trim();
+            if key.is_empty() {
+                bail!("no key given");
+            }
+            let url = Settings::effective(db)?.outline_url;
+            let who = if url.trim().is_empty() {
+                None
+            } else {
+                Some(outline::Client::new(&url, key)?.whoami().await?)
+            };
+            outline::set_api_key(key)?;
+            out.emit(&json!({ "saved": true, "whoami": who }), || match &who {
+                Some(w) => println!("saved — signed in to {} as {}", w.team, w.user),
+                None => println!("saved (set outline_url to check it)"),
+            })
+        }
+        OutlineCmd::ForgetKey => {
+            outline::forget_api_key()?;
+            out.emit(&json!({ "forgotten": true }), || println!("API key removed from the Keychain"))
+        }
+        OutlineCmd::Sync { full } => {
+            let client = outline_client(db)?;
+            if full {
+                outline::reset_cursor(db)?;
+            }
+            out.note("syncing Outline…");
+            let report = outline::sync(db, &client, |n| {
+                if !out.json && n % 50 == 0 {
+                    println!("  {n} documents…");
+                }
+            })
+            .await?;
+            let enricher = Enricher::new(&Settings::effective(db)?);
+            backfill(db, out, &enricher).await?;
+            for id in &report.reenrich {
+                let item = db.get(*id)?;
+                if let Some(text) = item.content.as_deref() {
+                    out.note(format!("re-enriching #{id} — {}", item.title));
+                    enrich_one(db, &enricher, *id, text).await?;
+                }
+            }
+            out.emit(&report, || println!("{}", describe_sync(&report)))?;
+            if report.error.is_some() {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn describe_sync(r: &outline::SyncReport) -> String {
+    let mut s = format!(
+        "{} added, {} updated, {} linked, {} unchanged",
+        r.added, r.updated, r.linked, r.unchanged
+    );
+    if let Some(e) = &r.error {
+        s.push_str(&format!(" — stopped: {e}"));
+    }
+    s
 }
 
 // ---------------------------------------------------------------- read

@@ -21,6 +21,8 @@ export type Item = {
   interval_days: number;
   ease: number;
   repetitions: number;
+  /** Where an imported item came from, e.g. "outline:<doc id>". */
+  source_id: string | null;
 };
 
 export type Verdict = "useful" | "hard" | "snooze" | "dead";
@@ -35,6 +37,10 @@ export type Settings = {
   hotkey: string;
   /** Cosine similarity (0.5–1) at which a capture counts as a duplicate. */
   dedupe_threshold: number;
+  /** Self-hosted Outline base URL; "" = not set up. */
+  outline_url: string;
+  /** Sync Outline hourly while the app runs. */
+  outline_auto_sync: boolean;
 };
 
 export type SettingsReport = {
@@ -154,6 +160,35 @@ export const extensionInfo = () => invoke<ExtensionInfo>("extension_info");
 /** New token; the extension has to be paired again. */
 export const regenerateExtensionToken = () => invoke<ExtensionInfo>("regenerate_extension_token");
 export const copyText = (text: string) => invoke<void>("copy_text", { text });
+
+// ---- Outline
+
+export type OutlineSyncReport = {
+  at: string;
+  added: number;
+  updated: number;
+  linked: number;
+  unchanged: number;
+  /** Set if the sync stopped partway. */
+  error: string | null;
+};
+
+export type OutlineStatus = {
+  /** An API key is saved in the Keychain. */
+  has_key: boolean;
+  syncing: boolean;
+  last_sync: OutlineSyncReport | null;
+};
+
+export const outlineStatus = () => invoke<OutlineStatus>("outline_status");
+/** Checks the key against `url`, then saves it to the Keychain. */
+export const saveOutlineKey = (url: string, key: string) =>
+  invoke<{ user: string; team: string }>("save_outline_key", { url, key });
+export const forgetOutlineKey = () => invoke<void>("forget_outline_key");
+/** Import new/edited docs now (as archived reference items). */
+export const syncOutline = () => invoke<OutlineSyncReport>("sync_outline");
+export const onOutlineSynced = (f: () => void): Promise<UnlistenFn> =>
+  listen("outline-synced", () => f());
 
 // ---- events
 

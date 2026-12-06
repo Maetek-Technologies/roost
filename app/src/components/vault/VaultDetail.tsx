@@ -72,7 +72,7 @@ export default function VaultDetail({ item, refresh, onError, onClose }: Props) 
         <>
           <div className="card-top">
             <span className="counter">
-              #{item.id} · {item.kind === "url" ? "link" : "text"}
+              #{item.id} · {item.kind === "url" ? "link" : item.kind === "outline" ? "Outline doc" : "text"}
               {archived && " · archived"}
             </span>
             <button className="link small" onClick={() => setEditing(true)}>

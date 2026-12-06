@@ -1,9 +1,10 @@
 //! Every command the frontend can invoke. Keep in sync with app/src/api.ts.
 
-use crate::{hotkey, pipeline, server, tray, AppState};
+use crate::{hotkey, outline_sync, pipeline, server, tray, AppState};
 use roost_core::dedupe::{self, Duplicate, Pair};
 use roost_core::enrich::{Enricher, ModelReport};
 use roost_core::ingest::{Added, Input, OnDuplicate};
+use roost_core::outline::{self, SyncReport, Whoami};
 use roost_core::scheduler::{self, Outcome};
 use roost_core::settings::{self, Settings};
 use roost_core::Item;
@@ -119,7 +120,14 @@ pub fn archive_item(app: AppHandle, state: State<AppState>, id: i64) -> CmdResul
 
 #[tauri::command]
 pub fn restore_item(app: AppHandle, state: State<AppState>, id: i64) -> CmdResult<()> {
-    state.with_db(|db| db.restore(id))?;
+    let item = state.with_db(|db| {
+        db.restore(id)?;
+        db.get(id)
+    })?;
+    // Reference items (Outline imports) are only embedded; enrich on restore.
+    if item.enriched_at.is_none() {
+        pipeline::spawn_enrich(app.clone(), id);
+    }
     tray::refresh(&app);
     Ok(())
 }
@@ -274,4 +282,45 @@ pub fn regenerate_extension_token(
 pub fn copy_text(app: AppHandle, text: String) -> CmdResult<()> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
     app.clipboard().write_text(text).map_err(|e| e.to_string())
+}
+
+// ---- Outline
+
+#[derive(Serialize)]
+pub struct OutlineStatus {
+    has_key: bool,
+    syncing: bool,
+    last_sync: Option<SyncReport>,
+}
+
+#[tauri::command]
+pub fn outline_status(app: AppHandle, state: State<AppState>) -> CmdResult<OutlineStatus> {
+    Ok(OutlineStatus {
+        has_key: outline::api_key().map_err(|e| format!("{e:#}"))?.is_some(),
+        syncing: outline_sync::is_syncing(&app),
+        last_sync: state.with_db(outline::last_sync)?,
+    })
+}
+
+/// Check the key against `url` (the form's value, saved or not), then keep
+/// it in the Keychain. Returns who it signs in as.
+#[tauri::command]
+pub async fn save_outline_key(url: String, key: String) -> CmdResult<Whoami> {
+    let who = outline::Client::new(&url, &key)
+        .map_err(|e| format!("{e:#}"))?
+        .whoami()
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    outline::set_api_key(&key).map_err(|e| format!("{e:#}"))?;
+    Ok(who)
+}
+
+#[tauri::command]
+pub fn forget_outline_key() -> CmdResult<()> {
+    outline::forget_api_key().map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn sync_outline(app: AppHandle) -> CmdResult<SyncReport> {
+    outline_sync::run(&app).await.map_err(|e| format!("{e:#}"))
 }

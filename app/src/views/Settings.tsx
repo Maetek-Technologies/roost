@@ -3,7 +3,13 @@ import {
   copyText,
   type ExtensionInfo,
   extensionInfo,
+  forgetOutlineKey,
   getSettings,
+  onOutlineSynced,
+  type OutlineStatus,
+  outlineStatus,
+  saveOutlineKey,
+  syncOutline,
   modelReport,
   type ModelReport,
   regenerateExtensionToken,
@@ -219,6 +225,32 @@ export default function Settings({ onError }: SettingsProps) {
               onChange={(e) => toggleLogin(e.target.checked)}
             />
             Open roost when I log in
+          </label>
+        </Field>
+      </section>
+
+      <section>
+        <h3>Outline</h3>
+        <Field
+          label="Outline URL"
+          hint="Your self-hosted Outline. Every document is imported as reference: searchable in the Vault and used to spot duplicates, but only scheduled for review if you restore it."
+        >
+          <input
+            value={draft.outline_url}
+            placeholder="https://outline.example.com"
+            onChange={(e) => set("outline_url", e.target.value)}
+            spellCheck={false}
+          />
+        </Field>
+        <OutlineKey url={draft.outline_url} savedUrl={report.stored.outline_url} onError={onError} />
+        <Field label="Automatic sync" hint="New and edited documents are picked up while roost is running.">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={draft.outline_auto_sync}
+              onChange={(e) => set("outline_auto_sync", e.target.checked)}
+            />
+            Sync every hour
           </label>
         </Field>
       </section>
@@ -453,5 +485,114 @@ function ExtensionSection({ onError }: { onError: (e: string) => void }) {
         </p>
       </Field>
     </section>
+  );
+}
+
+/** API key (kept in the Keychain), sync button and last result. Applies immediately. */
+function OutlineKey({ url, savedUrl, onError }: { url: string; savedUrl: string; onError: (e: string) => void }) {
+  const [status, setStatus] = useState<OutlineStatus | null>(null);
+  const [key, setKey] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [who, setWho] = useState<string | null>(null);
+
+  const load = () => outlineStatus().then(setStatus).catch((e) => onError(String(e)));
+  useEffect(() => {
+    load();
+    const un = onOutlineSynced(load);
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+
+  if (!status) return null;
+
+  const saveKey = async () => {
+    setChecking(true);
+    try {
+      const w = await saveOutlineKey(url, key);
+      setWho(`Signed in to ${w.team} as ${w.user}.`);
+      setKey("");
+      await load();
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const forget = async () => {
+    try {
+      await forgetOutlineKey();
+      setWho(null);
+      await load();
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+
+  const sync = async () => {
+    setStatus({ ...status, syncing: true });
+    try {
+      await syncOutline();
+    } catch (e) {
+      onError(String(e));
+    }
+    await load();
+  };
+
+  const last = status.last_sync;
+  const urlUnsaved = url.trim() !== savedUrl.trim();
+
+  return (
+    <>
+      <Field
+        label="API key"
+        hint="Create one in Outline under Settings → API & Apps. roost keeps it in your macOS Keychain, not in the vault."
+      >
+        {status.has_key ? (
+          <p className="small">
+            Saved in the Keychain. {who}{" "}
+            <button className="link" onClick={forget}>
+              Remove
+            </button>
+          </p>
+        ) : (
+          <div className="row">
+            <input
+              type="password"
+              value={key}
+              placeholder="ol_api_…"
+              onChange={(e) => setKey(e.target.value)}
+              spellCheck={false}
+              style={{ flex: 1 }}
+            />
+            <button className="link" disabled={!key.trim() || !url.trim() || checking} onClick={saveKey}>
+              {checking ? "Checking…" : "Check & save"}
+            </button>
+          </div>
+        )}
+      </Field>
+      <Field label="Sync">
+        <div className="row">
+          <button
+            className="primary"
+            disabled={!status.has_key || !savedUrl.trim() || urlUnsaved || status.syncing}
+            onClick={sync}
+          >
+            {status.syncing ? "Syncing…" : "Sync now"}
+          </button>
+          {urlUnsaved && <span className="muted small">Save settings first.</span>}
+        </div>
+        {last ? (
+          <p className={`small ${last.error ? "override" : "muted"}`}>
+            Last sync {new Date(last.at).toLocaleString()}: {last.added} added, {last.updated} updated, {last.linked}{" "}
+            linked to items you'd saved, {last.unchanged} unchanged.
+            {last.error && <> Stopped early: {last.error}</>}
+          </p>
+        ) : (
+          <p className="muted small">Not synced yet. The first sync imports everything, which can take a minute.</p>
+        )}
+      </Field>
+    </>
   );
 }
