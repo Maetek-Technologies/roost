@@ -12,7 +12,9 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Roost",
+        "visible": false,
         "width": 960,
         "height": 680,
         "minWidth": 560,

@@ -1,17 +1,32 @@
+mod background;
+mod tray;
+
 use roost_core::db::{Db, Item};
 use roost_core::scheduler::{self, Outcome};
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
+
+/// Passed by the login item so roost starts quietly in the menu bar.
+const HIDDEN_FLAG: &str = "--hidden";
 
 pub struct AppState {
     db: Mutex<Db>,
+    /// When the review window last lost focus (see [`toggle_main`]).
+    blurred_at: Mutex<Option<Instant>>,
 }
 
 impl AppState {
     /// Run `f` with the vault locked. A poisoned lock (an earlier command
     /// panicked mid-write) becomes an error instead of panicking every call.
-    fn with_db<T>(&self, f: impl FnOnce(&Db) -> anyhow::Result<T>) -> Result<T, String> {
-        let db = self.db.lock().map_err(|_| "vault lock poisoned; restart roost".to_string())?;
+    pub(crate) fn with_db<T>(
+        &self,
+        f: impl FnOnce(&Db) -> anyhow::Result<T>,
+    ) -> Result<T, String> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| "vault lock poisoned; restart roost".to_string())?;
         f(&db).map_err(|e| format!("{e:#}"))
     }
 }
@@ -27,7 +42,12 @@ fn list_all(state: State<AppState>) -> Result<Vec<Item>, String> {
 }
 
 #[tauri::command]
-fn review_item(state: State<AppState>, id: i64, outcome: String) -> Result<(), String> {
+fn review_item(
+    app: AppHandle,
+    state: State<AppState>,
+    id: i64,
+    outcome: String,
+) -> Result<(), String> {
     let outcome =
         Outcome::parse(&outcome).ok_or_else(|| format!("unknown outcome: {outcome}"))?;
     state.with_db(|db| {
@@ -38,18 +58,111 @@ fn review_item(state: State<AppState>, id: i64, outcome: String) -> Result<(), S
         let sched =
             scheduler::next_state(item.ease, item.interval_days, item.repetitions, outcome);
         db.apply_schedule(id, &sched)
-    })
+    })?;
+    tray::refresh(&app);
+    Ok(())
+}
+
+/// Bring the review window to the front.
+pub(crate) fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        activate_app();
+        let _ = w.set_focus();
+    }
+}
+
+/// A menu-bar (accessory) app isn't activated by showing a window, so the
+/// window would open behind whatever app is in front. Must run on the main
+/// thread (tray/menu handlers and setup do); elsewhere it's a no-op.
+#[cfg(target_os = "macos")]
+fn activate_app() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    if let Some(mtm) = MainThreadMarker::new() {
+        #[allow(deprecated)] // `activate()` ignores focus-stealing for accessory apps
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn activate_app() {}
+
+/// Clicking the tray icon steals focus from the window *before* the click
+/// handler runs, so "lost focus just now" still counts as "was in front".
+const BLUR_GRACE: Duration = Duration::from_millis(500);
+
+/// Tray click: show the window, or hide it if it's already in front.
+pub(crate) fn toggle_main(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
+    let just_blurred = app
+        .state::<AppState>()
+        .blurred_at
+        .lock()
+        .ok()
+        .and_then(|t| *t)
+        .is_some_and(|t| t.elapsed() < BLUR_GRACE);
+    let in_front =
+        w.is_visible().unwrap_or(false) && (w.is_focused().unwrap_or(false) || just_blurred);
+    if in_front {
+        let _ = w.hide();
+    } else {
+        show_main(app);
+    }
 }
 
 pub fn run() {
+    let start_hidden = std::env::args().any(|a| a == HIDDEN_FLAG);
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            let db = Db::open_default()?;
-            app.manage(AppState { db: Mutex::new(db) });
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .args([HIDDEN_FLAG])
+                .build(),
+        )
+        .setup(move |app| {
+            // Menu-bar app: no Dock icon, no Cmd-Tab entry.
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            app.manage(AppState {
+                db: Mutex::new(Db::open_default()?),
+                blurred_at: Mutex::new(None),
+            });
+            tray::create(app.handle())?;
+            background::spawn(app.handle().clone());
+            if !start_hidden {
+                show_main(app.handle());
+            }
             Ok(())
         })
+        .on_window_event(|window, event| match event {
+            // Closing the window just tucks roost back into the menu bar.
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            WindowEvent::Focused(focused) => {
+                if let Ok(mut t) = window.state::<AppState>().blurred_at.lock() {
+                    *t = (!focused).then(Instant::now);
+                }
+            }
+            _ => {}
+        })
         .invoke_handler(tauri::generate_handler![list_due, list_all, review_item])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building roost")
+        .run(|_app, event| {
+            // Stay alive with no windows open; only an explicit quit
+            // (tray menu, which passes an exit code) ends the app.
+            if let RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

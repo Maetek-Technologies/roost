@@ -1,5 +1,6 @@
 use crate::db::Db;
-use anyhow::Result;
+use anyhow::{bail, Result};
+use chrono::NaiveTime;
 use serde::{Deserialize, Serialize};
 
 const KEY: &str = "settings";
@@ -17,6 +18,10 @@ pub struct Settings {
     pub embed_model: String,
     /// Text shorter than this isn't summarized — the text *is* the summary.
     pub min_summary_chars: usize,
+    /// Send a daily "N items due" notification.
+    pub notify_enabled: bool,
+    /// Local time of day for that notification, "HH:MM" (24h).
+    pub notify_time: String,
 }
 
 impl Default for Settings {
@@ -26,6 +31,8 @@ impl Default for Settings {
             chat_model: "llama3.1:8b".into(),
             embed_model: "nomic-embed-text".into(),
             min_summary_chars: 280,
+            notify_enabled: true,
+            notify_time: "09:00".into(),
         }
     }
 }
@@ -68,7 +75,28 @@ impl Settings {
         self
     }
 
+    /// Reject values that would break roost. Called by [`Settings::save`].
+    pub fn validate(&self) -> Result<()> {
+        let host = self.ollama_host.trim();
+        if !(host.starts_with("http://") || host.starts_with("https://")) {
+            bail!("ollama_host must start with http:// or https://");
+        }
+        if self.chat_model.trim().is_empty() || self.embed_model.trim().is_empty() {
+            bail!("model names can't be empty");
+        }
+        if self.notify_at().is_none() {
+            bail!("notify_time must be HH:MM (24-hour), e.g. 09:00");
+        }
+        Ok(())
+    }
+
+    /// [`Settings::notify_time`] parsed, if valid.
+    pub fn notify_at(&self) -> Option<NaiveTime> {
+        NaiveTime::parse_from_str(self.notify_time.trim(), "%H:%M").ok()
+    }
+
     pub fn save(&self, db: &Db) -> Result<()> {
+        self.validate()?;
         db.set_setting(KEY, &serde_json::to_string(self)?)
     }
 }
@@ -102,6 +130,28 @@ mod tests {
         let s = Settings::stored(&db).unwrap();
         assert_eq!(s.chat_model, "x");
         assert_eq!(s.ollama_host, Settings::default().ollama_host);
+    }
+
+    #[test]
+    fn validate_rejects_bad_values() {
+        let ok = Settings::default();
+        assert!(ok.validate().is_ok());
+        for bad in [
+            Settings { ollama_host: "localhost:11434".into(), ..ok.clone() },
+            Settings { chat_model: " ".into(), ..ok.clone() },
+            Settings { notify_time: "9am".into(), ..ok.clone() },
+            Settings { notify_time: "25:00".into(), ..ok.clone() },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        let db = Db::open_in_memory().unwrap();
+        assert!(Settings { notify_time: "x".into(), ..ok.clone() }.save(&db).is_err());
+    }
+
+    #[test]
+    fn notify_at_parses_hh_mm() {
+        let s = Settings { notify_time: " 18:30 ".into(), ..Default::default() };
+        assert_eq!(s.notify_at(), NaiveTime::from_hms_opt(18, 30, 0));
     }
 
     #[test]

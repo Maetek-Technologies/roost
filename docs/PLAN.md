@@ -36,10 +36,10 @@
 - [x] CLI: `--json` output; `add --stdin`, `review <id> <verdict>`, `show <id>`
 
 ### Phase 1 — Menu-bar app
-- [ ] Tray icon with due count; click toggles review window
-- [ ] No Dock icon (accessory activation policy); close hides
-- [ ] Launch at login (autostart)
-- [ ] Daily due notification
+- [x] Tray icon with due count; click toggles review window
+- [x] No Dock icon (accessory activation policy); close hides
+- [x] Launch at login (autostart)
+- [x] Daily due notification
 
 ### Phase 2 — App does everything
 - [ ] Add (paste URL/text) in app; enrichment in background, card updates live

@@ -21,8 +21,12 @@ app/
 ## Quickstart
 
 ```sh
-# App (primary)
+# App (primary) — lives in the menu bar; click the birdhouse to review
 cd app && npm install && npm run tauri dev
+
+# A real .app bundle (needed for notifications, which macOS ties to a bundle id)
+cd app && npm run tauri build -- --debug --bundles app
+open ../target/debug/bundle/macos/roost.app
 
 # CLI — for scripts and AI agents feeding the vault
 cargo run -p roost-cli -- add https://example.com/some-doc
@@ -49,6 +53,8 @@ Settings are stored in the vault, so the app and CLI share them
 | `chat_model` | `ROOST_CHAT_MODEL` | `llama3.1:8b` (falls back to any installed chat model) |
 | `embed_model` | `ROOST_EMBED_MODEL` | `nomic-embed-text` |
 | `min_summary_chars` | — | `280` (shorter text isn't summarized, just tagged) |
+| `notify_enabled` | — | `true` (daily "N due" notification) |
+| `notify_time` | — | `09:00` (local, 24h) |
 
 Enrichment is best-effort: if Ollama isn't running, items still save.
 
@@ -58,7 +64,7 @@ See [docs/PLAN.md](docs/PLAN.md) for the build plan.
 
 - [x] CLI capture + Ollama enrichment + SM-2 scheduling
 - [x] Review window (Tauri)
-- [ ] Tray / menu-bar app instead of a window
+- [x] Tray / menu-bar app instead of a window
 - [ ] Browser extension share button
 - [ ] Global hotkey + clipboard watch
 - [ ] Outline capture (pull items via the Outline API)

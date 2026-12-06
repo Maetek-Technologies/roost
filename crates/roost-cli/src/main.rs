@@ -474,6 +474,8 @@ fn set_setting(db: &Db, out: Out, key: &str, value: &str) -> Result<()> {
         Value::Number(_) => json!(value
             .parse::<usize>()
             .with_context(|| format!("{key} must be a whole number"))?),
+        Value::Bool(_) => json!(parse_bool(value)
+            .ok_or_else(|| anyhow!("{key} must be true/false (or on/off, yes/no)"))?),
         _ => Value::String(value.to_string()),
     };
     fields.insert(key.to_string(), parsed);
@@ -490,4 +492,12 @@ fn set_setting(db: &Db, out: Out, key: &str, value: &str) -> Result<()> {
             println!("  note: ${var} is set and overrides this until unset");
         }
     })
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_lowercase().as_str() {
+        "true" | "on" | "yes" | "1" => Some(true),
+        "false" | "off" | "no" | "0" => Some(false),
+        _ => None,
+    }
 }

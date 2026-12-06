@@ -184,6 +184,16 @@ impl Db {
         )
     }
 
+    /// How many active items are due now.
+    pub fn due_count(&self) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM items WHERE status = 'active' AND due_at <= ?1",
+            params![now],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Everything in the vault, newest first. Content is a preview.
     pub fn all_items(&self) -> Result<Vec<Item>> {
         self.query_items(
@@ -364,6 +374,19 @@ mod tests {
         assert_eq!(db.all_items().unwrap()[0].content.as_ref().unwrap().len(), PREVIEW_CHARS);
         assert_eq!(db.due_items().unwrap()[0].content.as_ref().unwrap().len(), PREVIEW_CHARS);
         assert_eq!(db.get(id).unwrap().content.unwrap().len(), PREVIEW_CHARS * 2);
+    }
+
+    #[test]
+    fn due_count_ignores_archived_and_future() {
+        let db = Db::open_in_memory().unwrap();
+        let a = db.insert(&text_item("a")).unwrap();
+        let b = db.insert(&text_item("b")).unwrap();
+        db.insert(&text_item("c")).unwrap();
+        db.archive(a).unwrap();
+        let later = crate::scheduler::next_state(2.5, 0.0, 0, crate::scheduler::Outcome::Useful);
+        db.apply_schedule(b, &later).unwrap();
+        assert_eq!(db.due_count().unwrap(), 1);
+        assert_eq!(db.due_items().unwrap().len(), 1);
     }
 
     #[test]
