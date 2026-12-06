@@ -88,9 +88,9 @@ enum Cmd {
         #[arg(long)]
         tags: Option<String>,
     },
-    /// (Re-)run AI enrichment on an item, or every un-enriched item (and
-    /// embed items that are missing an embedding)
-    Enrich { id: Option<i64> },
+    /// (Re-)run AI enrichment on the given items, or on every un-enriched
+    /// active item (and embed items that are missing an embedding)
+    Enrich { ids: Vec<i64> },
     /// List likely duplicates already in the vault
     Dupes {
         /// Similarity cutoff (0.5–1.0); defaults to the dedupe_threshold setting
@@ -239,7 +239,7 @@ async fn run(cmd: Cmd, out: Out) -> Result<()> {
             out.emit(&json!({ "deleted": id }), || println!("deleted #{id}"))
         }
         Cmd::Edit { id, title, tags } => edit(&db, out, id, title, tags),
-        Cmd::Enrich { id } => enrich(&db, out, id).await,
+        Cmd::Enrich { ids } => enrich(&db, out, ids).await,
         Cmd::Dupes {
             action: Some(DupesCmd::Dismiss { a, b }),
             ..
@@ -365,13 +365,14 @@ fn describe_enrichment(indent: &str, e: &Enrichment) -> String {
     lines.join("\n")
 }
 
-async fn enrich(db: &Db, out: Out, id: Option<i64>) -> Result<()> {
-    let targets = match id {
-        Some(id) => vec![db.get(id)?],
-        None => db.unenriched_items()?,
+async fn enrich(db: &Db, out: Out, ids: Vec<i64>) -> Result<()> {
+    let targets = if ids.is_empty() {
+        db.unenriched_items()?
+    } else {
+        ids.iter().map(|id| db.get(*id)).collect::<Result<Vec<_>>>()?
     };
     let enricher = Enricher::new(&Settings::effective(db)?);
-    if id.is_none() {
+    if ids.is_empty() {
         backfill(db, out, &enricher).await?;
     }
     if targets.is_empty() {

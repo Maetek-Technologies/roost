@@ -118,6 +118,14 @@ export const deleteItem = (id: number) => invoke<void>("delete_item", { id });
 /** Re-run enrichment in the background; fires `item-enriched` when done. */
 export const enrichItem = (id: number) => invoke<void>("enrich_item", { id });
 
+/** Queue several items for enrichment (one runs at a time). */
+export const enrichItems = (ids: number[]) => invoke<void>("enrich_items", { ids });
+/** How many items are queued for enrichment. */
+export const enrichPending = () => invoke<number>("enrich_pending");
+/** Make items active (due as scheduled); never-enriched ones get enriched. */
+export const restoreItems = (ids: number[]) => invoke<void>("restore_items", { ids });
+export const archiveItems = (ids: number[]) => invoke<void>("archive_items", { ids });
+
 // ---- settings
 
 export const getSettings = () => invoke<SettingsReport>("get_settings");
@@ -192,7 +200,8 @@ export const onOutlineSynced = (f: () => void): Promise<UnlistenFn> =>
 
 // ---- events
 
-export type EnrichedEvent = { id: number; ok: boolean };
+/** pending: items still queued for enrichment after this one. */
+export type EnrichedEvent = { id: number; ok: boolean; pending: number };
 
 /** Background enrichment finished (ok=false: Ollama unreachable). */
 export const onItemEnriched = (f: (e: EnrichedEvent) => void): Promise<UnlistenFn> =>

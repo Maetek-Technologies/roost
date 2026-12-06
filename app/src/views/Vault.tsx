@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Item } from "../api";
+import {
+  archiveItems,
+  enrichItems,
+  enrichPending,
+  type Item,
+  onItemEnriched,
+  restoreItems,
+} from "../api";
 import DuplicatesPanel from "../components/vault/DuplicatesPanel";
 import VaultDetail from "../components/vault/VaultDetail";
 import VaultList from "../components/vault/VaultList";
@@ -20,9 +27,59 @@ export default function Vault({ items, refresh, onError }: VaultProps) {
   const [filters, setFilters] = useState<VaultFilters>(DEFAULT_FILTERS);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [showDupes, setShowDupes] = useState(false);
+  const [checked, setChecked] = useState<Set<number>>(new Set());
+  const lastChecked = useRef<number | null>(null);
+  const [pending, setPending] = useState(0);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  // Enrichment queue size, for the "Enriching… N left" note.
+  useEffect(() => {
+    enrichPending().then(setPending).catch(() => {});
+    const un = onItemEnriched((e) => setPending(e.pending));
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const shown = useMemo(() => filterItems(items, query, filters), [items, query, filters]);
+
+  // Ticks only count for items still shown (filters can hide them).
+  const shownIds = useMemo(() => new Set(shown.map((i) => i.id)), [shown]);
+  const ticked = [...checked].filter((id) => shownIds.has(id));
+
+  const check = (id: number, range: boolean) => {
+    const next = new Set(checked);
+    const from = lastChecked.current;
+    if (range && from != null) {
+      const a = shown.findIndex((i) => i.id === from);
+      const b = shown.findIndex((i) => i.id === id);
+      if (a !== -1 && b !== -1) {
+        for (const i of shown.slice(Math.min(a, b), Math.max(a, b) + 1)) next.add(i.id);
+        setChecked(next);
+        lastChecked.current = id;
+        return;
+      }
+    }
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setChecked(next);
+    lastChecked.current = id;
+  };
+
+  const bulk = async (f: (ids: number[]) => Promise<void>, thenClear: boolean) => {
+    setBulkBusy(true);
+    try {
+      await f(ticked);
+      if (f === enrichItems) setPending(await enrichPending());
+      if (thenClear) setChecked(new Set());
+      await refresh();
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setBulkBusy(false);
+    }
+  };
   // Looked up in all items, so an item stays open after archiving it out of view.
   const selected = items.find((i) => i.id === selectedId);
 
@@ -53,6 +110,33 @@ export default function Vault({ items, refresh, onError }: VaultProps) {
           dupesOpen={showDupes}
           onDuplicates={() => setShowDupes(!showDupes)}
         />
+        {(ticked.length > 0 || pending > 0) && (
+          <div className="vault-bulk">
+            {ticked.length > 0 ? (
+              <>
+                <span className="small">{ticked.length} selected</span>
+                <button disabled={bulkBusy} onClick={() => bulk(enrichItems, true)}>
+                  Enrich
+                </button>
+                <button disabled={bulkBusy} onClick={() => bulk(restoreItems, true)}>
+                  Restore to review
+                </button>
+                <button disabled={bulkBusy} onClick={() => bulk(archiveItems, true)}>
+                  Archive
+                </button>
+                <button className="link small" onClick={() => setChecked(new Set(shown.map((i) => i.id)))}>
+                  Select all {shown.length}
+                </button>
+                <button className="link small" onClick={() => setChecked(new Set())}>
+                  Clear
+                </button>
+              </>
+            ) : (
+              <span className="muted small">Tip: ⌘-click or shift-click rows to select several.</span>
+            )}
+            {pending > 0 && <span className="muted small vault-pending">Enriching… {pending} left</span>}
+          </div>
+        )}
         {items.length === 0 ? (
           <div className="empty">
             <p className="big">The vault is empty.</p>
@@ -76,6 +160,8 @@ export default function Vault({ items, refresh, onError }: VaultProps) {
             items={shown}
             selectedId={selectedId}
             onSelect={select}
+            checked={checked}
+            onCheck={check}
             onTag={(tag) => setFilters({ ...filters, tag })}
           />
         )}

@@ -7,10 +7,14 @@ type Props = {
   selectedId: number | null;
   onSelect: (id: number) => void;
   onTag: (tag: string) => void;
+  /** Ticked for bulk actions. */
+  checked: Set<number>;
+  /** Tick/untick; `range` = shift-click (everything from the last tick). */
+  onCheck: (id: number, range: boolean) => void;
 };
 
 /** The filtered items, one row each; keeps the selected row in view. */
-export default function VaultList({ items, selectedId, onSelect, onTag }: Props) {
+export default function VaultList({ items, selectedId, onSelect, onTag, checked, onCheck }: Props) {
   const listRef = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
@@ -31,12 +35,28 @@ export default function VaultList({ items, selectedId, onSelect, onTag }: Props)
             "vault-row",
             item.id === selectedId && "selected",
             item.status === "archived" && "archived",
+            checked.has(item.id) && "checked",
           ]
             .filter(Boolean)
             .join(" ")}
-          onClick={() => onSelect(item.id)}
+          onClick={(e) => {
+            // ⌘-click or shift-click ticks instead of opening.
+            if (e.metaKey || e.shiftKey) onCheck(item.id, e.shiftKey);
+            else onSelect(item.id);
+          }}
         >
           <div className="vault-row-top">
+            <input
+              type="checkbox"
+              className="vault-check"
+              checked={checked.has(item.id)}
+              aria-label={`Select ${item.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCheck(item.id, e.shiftKey);
+              }}
+              onChange={() => {}}
+            />
             <span
               className="vault-kind"
               title={item.kind === "url" ? "Link" : item.kind === "outline" ? "Outline doc" : "Text"}

@@ -8,6 +8,9 @@ use roost_core::enrich::Enricher;
 use roost_core::ingest::{self, AddOptions, Added, Input, OnDuplicate, Pending, Vault};
 use roost_core::{Item, Settings};
 use serde::Serialize;
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex};
+use tokio::sync::Semaphore;
 use tauri::{AppHandle, Emitter, Manager};
 
 pub const EVENT_ENRICHED: &str = "item-enriched";
@@ -17,6 +20,8 @@ pub const EVENT_VAULT_CHANGED: &str = "vault-changed";
 struct Enriched {
     id: i64,
     ok: bool,
+    /// Items still queued after this one.
+    pending: usize,
 }
 
 /// `with_db`, but with anyhow errors for use inside async pipelines.
@@ -114,17 +119,38 @@ pub async fn backfill_embeddings(app: &AppHandle) -> Result<usize> {
     dedupe::backfill_embeddings(&AppVault(app), &Enricher::new(&settings), |_, _| {}).await
 }
 
-/// Enrich an item off the UI path; emits `item-enriched` when done.
+/// Items waiting for or undergoing enrichment. Ollama runs one at a time
+/// (a big local model can't usefully do more), so bulk enrich queues up.
+static QUEUED: LazyLock<Mutex<HashSet<i64>>> = LazyLock::new(Default::default);
+static ONE_AT_A_TIME: Semaphore = Semaphore::const_new(1);
+
+/// How many items are queued for enrichment.
+pub fn enrich_pending() -> usize {
+    QUEUED.lock().map(|q| q.len()).unwrap_or(0)
+}
+
+/// Enrich an item off the UI path; emits `item-enriched` when done. An item
+/// already queued isn't queued twice.
 pub fn spawn_enrich(app: AppHandle, id: i64) {
+    if !QUEUED.lock().map(|mut q| q.insert(id)).unwrap_or(false) {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
-        let ok = match enrich(&app, id).await {
-            Ok(ok) => ok,
-            Err(e) => {
-                eprintln!("roost: enriching #{id} failed: {e:#}");
-                false
+        let ok = {
+            let _turn = ONE_AT_A_TIME.acquire().await;
+            match enrich(&app, id).await {
+                Ok(ok) => ok,
+                Err(e) => {
+                    eprintln!("roost: enriching #{id} failed: {e:#}");
+                    false
+                }
             }
         };
-        let _ = app.emit(EVENT_ENRICHED, Enriched { id, ok });
+        if let Ok(mut q) = QUEUED.lock() {
+            q.remove(&id);
+        }
+        let pending = enrich_pending();
+        let _ = app.emit(EVENT_ENRICHED, Enriched { id, ok, pending });
     });
 }
 

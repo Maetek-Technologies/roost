@@ -141,8 +141,53 @@ pub fn delete_item(app: AppHandle, state: State<AppState>, id: i64) -> CmdResult
 
 #[tauri::command]
 pub fn enrich_item(app: AppHandle, state: State<AppState>, id: i64) -> CmdResult<()> {
-    state.with_db(|db| db.get(id).map(drop))?; // fail fast on a bad id
-    pipeline::spawn_enrich(app, id);
+    enrich_items(app, state, vec![id])
+}
+
+// ---- bulk (the vault's multi-select)
+
+/// Queue items for enrichment (one runs at a time); `item-enriched` fires
+/// for each, with how many are still pending.
+#[tauri::command]
+pub fn enrich_items(app: AppHandle, state: State<AppState>, ids: Vec<i64>) -> CmdResult<()> {
+    state.with_db(|db| ids.iter().try_for_each(|id| db.get(*id).map(drop)))?; // fail fast
+    for id in ids {
+        pipeline::spawn_enrich(app.clone(), id);
+    }
+    Ok(())
+}
+
+/// How many items are waiting to be enriched.
+#[tauri::command]
+pub fn enrich_pending() -> usize {
+    pipeline::enrich_pending()
+}
+
+/// Make items active again; never-enriched ones (Outline imports) are
+/// queued for enrichment.
+#[tauri::command]
+pub fn restore_items(app: AppHandle, state: State<AppState>, ids: Vec<i64>) -> CmdResult<()> {
+    let unenriched = state.with_db(|db| {
+        let mut todo = Vec::new();
+        for id in &ids {
+            db.restore(*id)?;
+            if db.get(*id)?.enriched_at.is_none() {
+                todo.push(*id);
+            }
+        }
+        Ok(todo)
+    })?;
+    for id in unenriched {
+        pipeline::spawn_enrich(app.clone(), id);
+    }
+    pipeline::vault_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn archive_items(app: AppHandle, state: State<AppState>, ids: Vec<i64>) -> CmdResult<()> {
+    state.with_db(|db| ids.iter().try_for_each(|id| db.archive(*id)))?;
+    pipeline::vault_changed(&app);
     Ok(())
 }
 

@@ -418,3 +418,49 @@
 .dupes-archive:hover:not(:disabled) {
   border-color: var(--red);
 }
+
+/* ---- multi-select ---- */
+
+.vault-check {
+  margin: 0 2px 0 0;
+  accent-color: var(--amber);
+  cursor: pointer;
+}
+
+.vault-row.checked {
+  background: var(--panel);
+}
+
+.vault-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.vault-bulk button:not(.link) {
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.vault-bulk button:not(.link):hover:not(:disabled) {
+  border-color: var(--amber);
+}
+
+.vault-pending {
+  margin-left: auto;
+}
+
+.vault-row {
+  user-select: none;
+}
